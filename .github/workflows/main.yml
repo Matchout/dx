@@ -48,6 +48,7 @@ jobs:
           cd "$project_dir"
           mkdir -p app/src/main/java/com/dcard/lite app/src/main/res/values
 
+          # ==== [FILE] settings.gradle.kts ====
           cat > settings.gradle.kts << 'S_EOF'
           pluginManagement {
               repositories { google(); mavenCentral(); gradlePluginPortal() }
@@ -60,15 +61,18 @@ jobs:
           include(":app")
           S_EOF
 
+          # ==== [FILE] build.gradle.kts ====
           cat > build.gradle.kts << 'R_EOF'
           plugins { id("com.android.application") version "9.3.0" apply false }
           R_EOF
 
+          # ==== [FILE] gradle.properties ====
           cat > gradle.properties << 'P_EOF'
           org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
           android.useAndroidX=true
           P_EOF
 
+          # ==== [FILE] app/build.gradle.kts ====
           cat > app/build.gradle.kts << 'A_EOF'
           plugins { id("com.android.application") }
 
@@ -81,7 +85,7 @@ jobs:
               defaultConfig {
                   applicationId = "com.dcard.lite"
                   minSdk = 29
-                  targetSdk = 35
+                  targetSdk = 34
                   versionCode = buildNumber
                   versionName = "2.0.$buildNumber"
               }
@@ -110,6 +114,7 @@ jobs:
           }
           A_EOF
 
+          # ==== [FILE] app/src/main/AndroidManifest.xml ====
           cat > app/src/main/AndroidManifest.xml << 'M_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -132,6 +137,7 @@ jobs:
           </manifest>
           M_EOF
 
+          # ==== [FILE] app/src/main/res/values/strings.xml ====
           cat > app/src/main/res/values/strings.xml << 'ST_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
@@ -139,6 +145,7 @@ jobs:
           </resources>
           ST_EOF
 
+          # ==== [FILE] app/src/main/java/com/dcard/lite/MainActivity.java ====
           cat > app/src/main/java/com/dcard/lite/MainActivity.java << 'J_EOF'
           package com.dcard.lite;
 
@@ -551,8 +558,9 @@ jobs:
 
                   more.setOnClickListener(v -> loadPostsInto(alias, list, more, lastId, busy, done));
                   sv.setOnScrollChangeListener((v, scrollX, scrollY, oldX, oldY) -> {
-                      if (v.getChildCount() > 0
-                              && scrollY + v.getHeight() >= v.getChildAt(0).getHeight() - 300) {
+                      ScrollView s = (ScrollView) v;
+                      if (s.getChildCount() > 0
+                              && scrollY + s.getHeight() >= s.getChildAt(0).getHeight() - 300) {
                           loadPostsInto(alias, list, more, lastId, busy, done);
                       }
                   });
