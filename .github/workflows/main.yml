@@ -150,6 +150,11 @@ jobs:
           package com.dcard.lite;
 
           import android.app.Activity;
+          import android.app.Dialog;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.ContentValues;
+          import android.content.Context;
           import android.content.SharedPreferences;
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
@@ -157,6 +162,10 @@ jobs:
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.text.method.LinkMovementMethod;
+          import android.text.util.Linkify;
           import android.util.Base64;
           import android.view.Gravity;
           import android.view.View;
@@ -172,12 +181,16 @@ jobs:
           import android.widget.FrameLayout;
           import android.widget.ImageView;
           import android.widget.LinearLayout;
+          import android.widget.MediaController;
           import android.widget.ScrollView;
           import android.widget.TextView;
+          import android.widget.Toast;
+          import android.widget.VideoView;
 
           import org.json.JSONArray;
           import org.json.JSONObject;
 
+          import java.io.OutputStream;
           import java.net.URLEncoder;
           import java.nio.charset.StandardCharsets;
           import java.security.MessageDigest;
@@ -633,6 +646,12 @@ jobs:
                           + "  " + fmtTime(p.optString("createdAt", "")));
                   m.setTextSize(11);
                   row.addView(m);
+                  final String copyAll = p.optString("title", "")
+                          + (excerpt.isEmpty() ? "" : "\n" + excerpt);
+                  row.setOnLongClickListener(v -> {
+                      copyText(copyAll);
+                      return true;
+                  });
                   row.setOnClickListener(v -> openPost(id));
                   return row;
               }
@@ -666,9 +685,14 @@ jobs:
                               box.setOrientation(LinearLayout.VERTICAL);
                               box.setPadding(dp(12), dp(12), dp(12), dp(12));
 
+                              final String postTitle = p.optString("title", "");
                               TextView title = new TextView(this);
-                              title.setText(p.optString("title", ""));
+                              title.setText(postTitle);
                               title.setTextSize(20);
+                              title.setOnLongClickListener(v -> {
+                                  copyText(postTitle);
+                                  return true;
+                              });
                               box.addView(title);
 
                               TextView meta = new TextView(this);
@@ -679,13 +703,15 @@ jobs:
                               meta.setTextSize(12);
                               box.addView(meta);
 
+                              String postContent = p.optString("content", "（无正文）");
                               TextView body = new TextView(this);
-                              body.setText(p.optString("content", "（无正文）"));
+                              body.setText(postContent);
                               body.setTextSize(15);
                               body.setPadding(0, dp(12), 0, dp(6));
+                              enableLinks(body, postContent);
                               box.addView(body);
 
-                              addImages(p, box);
+                              addMedia(p, box);
 
                               TextView ch = new TextView(this);
                               ch.setText("留言 (" + comments.length() + ")");
@@ -696,13 +722,19 @@ jobs:
                               for (int i = 0; i < comments.length(); i++) {
                                   JSONObject c = comments.optJSONObject(i);
                                   if (c == null) continue;
+                                  LinearLayout crow = new LinearLayout(this);
+                                  crow.setOrientation(LinearLayout.VERTICAL);
+                                  crow.setPadding(0, dp(8), 0, dp(8));
+                                  String ccontent = c.optString("content", "");
                                   TextView ct = new TextView(this);
                                   ct.setText("B" + c.optInt("floor", 0)
                                           + "  ♥ " + c.optInt("likeCount", 0)
-                                          + "\n" + c.optString("content", ""));
+                                          + "\n" + ccontent);
                                   ct.setTextSize(14);
-                                  ct.setPadding(0, dp(8), 0, dp(8));
-                                  box.addView(ct);
+                                  enableLinks(ct, ccontent);
+                                  crow.addView(ct);
+                                  addMedia(c, crow);
+                                  box.addView(crow);
                               }
                               sv.addView(box);
                               root.addView(sv, new LinearLayout.LayoutParams(
@@ -714,22 +746,34 @@ jobs:
                   }).start();
               }
 
-              private void addImages(JSONObject p, LinearLayout box) {
-                  Object mm = p.opt("mediaMeta");
+              private void addMedia(JSONObject owner, LinearLayout box) {
+                  Object mm = owner.opt("mediaMeta");
                   if (mm instanceof JSONArray) {
                       JSONArray arr = (JSONArray) mm;
                       for (int i = 0; i < arr.length(); i++) {
-                          addImage(arr.optJSONObject(i), box);
+                          addMediaItem(arr.optJSONObject(i), box);
                       }
                   } else if (mm instanceof JSONObject) {
-                      addImage((JSONObject) mm, box);
+                      addMediaItem((JSONObject) mm, box);
                   }
               }
 
-              private void addImage(JSONObject m, LinearLayout box) {
+              private void addMediaItem(JSONObject m, LinearLayout box) {
                   if (m == null) return;
                   String type = m.optString("type", "");
-                  if (!type.isEmpty() && !type.startsWith("image/")) return;
+                  if (type.equals("video/megapx")) {
+                      addVideoItem(m, box);
+                  } else if (type.startsWith("video/")) {
+                      TextView tv = new TextView(this);
+                      tv.setTextSize(11);
+                      tv.setText("外部视频(" + type + ")暂不支持播放");
+                      box.addView(tv);
+                  } else if (type.isEmpty() || type.startsWith("image/")) {
+                      addImageItem(m, box);
+                  }
+              }
+
+              private java.util.ArrayList<String> imageCands(JSONObject m) {
                   java.util.ArrayList<String> cands = new java.util.ArrayList<>();
                   String norm = absUrl(m.optString("normalizedUrl", ""));
                   String orig = absUrl(m.optString("url", ""));
@@ -747,23 +791,232 @@ jobs:
                   }
                   if (!orig.isEmpty()) cands.add(orig);
                   if (!thumb.isEmpty()) cands.add(thumb);
+                  return cands;
+              }
+
+              private void addImageItem(JSONObject m, LinearLayout box) {
+                  String type = m.optString("type", "");
+                  java.util.ArrayList<String> cands = imageCands(m);
                   if (cands.isEmpty()) return;
                   ImageView iv = new ImageView(this);
                   iv.setAdjustViewBounds(true);
                   iv.setLayoutParams(new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                   iv.setPadding(0, dp(6), 0, dp(6));
+                  Button save = new Button(this);
+                  save.setText("保存图片");
+                  save.setOnClickListener(v -> saveImage(cands, save));
                   TextView err = new TextView(this);
                   err.setTextSize(11);
                   err.setPadding(0, 0, 0, dp(6));
                   err.setVisibility(View.GONE);
                   box.addView(iv);
+                  box.addView(save);
                   box.addView(err);
                   final String dbg = "type=" + type
                           + " · norm=" + cut(m.optString("normalizedUrl", ""), 80)
                           + " · url=" + cut(m.optString("url", ""), 60)
                           + " · thumb=" + cut(m.optString("thumbnail", ""), 60);
                   loadImage(cands, iv, err, dbg);
+              }
+
+              private static String videoIdOf(JSONObject m) {
+                  String[] keys = {"url", "normalizedUrl"};
+                  for (String k : keys) {
+                      String s = m.optString(k, "");
+                      java.util.regex.Matcher mt = java.util.regex.Pattern
+                              .compile("/videos/([A-Za-z0-9-]+)").matcher(s);
+                      if (mt.find()) return mt.group(1);
+                  }
+                  String id = m.optString("id", "");
+                  if (id.matches("[A-Za-z0-9-]{8,}")) return id;
+                  return "";
+              }
+
+              private void addVideoItem(JSONObject m, LinearLayout box) {
+                  final String vid = videoIdOf(m);
+                  LinearLayout row = new LinearLayout(this);
+                  row.setOrientation(LinearLayout.HORIZONTAL);
+                  ImageView poster = new ImageView(this);
+                  poster.setLayoutParams(new LinearLayout.LayoutParams(0, dp(110), 1f));
+                  poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                  row.addView(poster);
+                  LinearLayout col = new LinearLayout(this);
+                  col.setOrientation(LinearLayout.VERTICAL);
+                  if (vid.isEmpty()) {
+                      TextView tv = new TextView(this);
+                      tv.setTextSize(11);
+                      tv.setText("视频: 未找到 videoId\n" + cut(String.valueOf(m), 200));
+                      col.addView(tv);
+                  } else {
+                      Button play = new Button(this);
+                      play.setText("▶ 播放视频");
+                      play.setOnClickListener(v -> playVideo(vid));
+                      col.addView(play);
+                      Button save = new Button(this);
+                      save.setText("保存视频");
+                      save.setOnClickListener(v -> saveVideo(vid, save));
+                      col.addView(save);
+                  }
+                  row.addView(col);
+                  box.addView(row);
+                  java.util.ArrayList<String> pc = new java.util.ArrayList<>();
+                  String thumb = absUrl(m.optString("thumbnail", ""));
+                  if (!thumb.isEmpty()) pc.add(thumb);
+                  String norm = absUrl(m.optString("normalizedUrl", ""));
+                  if (!norm.isEmpty()) {
+                      String base = norm.endsWith("/") ? norm.substring(0, norm.length() - 1) : norm;
+                      pc.add(base + "/thumbnails/360.webp");
+                      pc.add(base + "/thumbnails/720.jpeg");
+                      pc.add(base + "/thumbnails/180.webp");
+                  }
+                  String orig = absUrl(m.optString("url", ""));
+                  if (!orig.isEmpty()) pc.add(orig);
+                  if (!pc.isEmpty()) {
+                      TextView perr = new TextView(this);
+                      perr.setVisibility(View.GONE);
+                      loadImage(pc, poster, perr, "");
+                  }
+              }
+
+              private JSONObject fetchVideoJson(String vid) throws Exception {
+                  String url = "https://megapx.dcard.tw/v1/videos/" + vid;
+                  String tok = prefs.getString("access_token", "");
+                  String lastErr = "";
+                  for (int attempt = 0; attempt < 2; attempt++) {
+                      Request.Builder rb = new Request.Builder()
+                              .url(url)
+                              .header("User-Agent", UA)
+                              .header("Accept", "application/json");
+                      if (attempt == 0 && !tok.isEmpty()) rb.header("Authorization", "Bearer " + tok);
+                      try (Response r = client.newCall(rb.build()).execute()) {
+                          String body = r.body() == null ? "" : r.body().string();
+                          if (r.code() == 200) return new JSONObject(body);
+                          lastErr = "HTTP " + r.code() + ": " + cut(body, 200);
+                          if (r.code() != 401 && r.code() != 403) break;
+                      }
+                  }
+                  throw new Exception(lastErr);
+              }
+
+              private void playVideo(final String vid) {
+                  Toast.makeText(this, "正在获取视频地址...", Toast.LENGTH_SHORT).show();
+                  new Thread(() -> {
+                      try {
+                          JSONObject v = fetchVideoJson(vid);
+                          java.util.ArrayList<String> urls = new java.util.ArrayList<>();
+                          String u = v.optString("url", "");
+                          String h = v.optString("hlsUrl", "");
+                          String d = v.optString("dashUrl", "");
+                          if (!u.isEmpty()) urls.add(u);
+                          if (!h.isEmpty()) urls.add(h);
+                          if (!d.isEmpty()) urls.add(d);
+                          if (urls.isEmpty()) {
+                              ui.post(() -> Toast.makeText(this, "播放地址为空: " + cut(v.toString(), 200),
+                                      Toast.LENGTH_LONG).show());
+                              return;
+                          }
+                          ui.post(() -> showPlayer(urls, v.toString()));
+                      } catch (Throwable t) {
+                          ui.post(() -> Toast.makeText(this, "视频地址获取失败: " + cut(String.valueOf(t), 160),
+                                  Toast.LENGTH_LONG).show());
+                      }
+                  }).start();
+              }
+
+              private void showPlayer(final java.util.List<String> urls, final String raw) {
+                  Dialog dlg = new Dialog(this);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  final VideoView vv = new VideoView(this);
+                  box.addView(vv, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+                  final TextView st = new TextView(this);
+                  st.setTextSize(11);
+                  st.setText("播放: " + cut(urls.get(0), 110));
+                  box.addView(st);
+                  Button close = new Button(this);
+                  close.setText("关闭");
+                  close.setOnClickListener(x -> dlg.dismiss());
+                  box.addView(close);
+                  final int[] idx = {0};
+                  vv.setOnErrorListener((mp, what, extra) -> {
+                      idx[0]++;
+                      if (idx[0] < urls.size()) {
+                          st.setText("重试(" + (idx[0] + 1) + "): " + cut(urls.get(idx[0]), 110));
+                          vv.setVideoURI(Uri.parse(urls.get(idx[0])));
+                          vv.start();
+                          return true;
+                      }
+                      st.setText("播放失败，所有地址均失败:\n" + cut(raw, 300));
+                      return true;
+                  });
+                  vv.setOnPreparedListener(mp -> vv.start());
+                  vv.setMediaController(new MediaController(this));
+                  dlg.setContentView(box);
+                  dlg.show();
+                  if (dlg.getWindow() != null) {
+                      dlg.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                              ViewGroup.LayoutParams.WRAP_CONTENT);
+                  }
+                  vv.setVideoURI(Uri.parse(urls.get(0)));
+              }
+
+              private void saveVideo(final String vid, final Button btn) {
+                  btn.setEnabled(false);
+                  btn.setText("保存中...");
+                  new Thread(() -> {
+                      String msg;
+                      try {
+                          JSONObject v = fetchVideoJson(vid);
+                          String u = v.optString("url", "");
+                          if (u.isEmpty()) {
+                              msg = "该视频没有直链 url（仅 HLS/DASH，暂不支持下载）\n" + cut(v.toString(), 200);
+                          } else {
+                              Request req = new Request.Builder().url(u).header("User-Agent", UA).build();
+                              try (Response r = client.newCall(req).execute()) {
+                                  if (r.code() != 200 || r.body() == null) {
+                                      msg = "视频下载失败: HTTP " + r.code();
+                                  } else {
+                                      byte[] data = r.body().bytes();
+                                      String ct = r.header("Content-Type", "");
+                                      String mime = ct != null && ct.startsWith("video/") ? ct : "video/mp4";
+                                      if (mime.contains(";")) mime = mime.substring(0, mime.indexOf(';')).trim();
+                                      String ext = mime.endsWith("webm") ? "webm" : "mp4";
+                                      msg = saveToGallery(data, mime,
+                                              "dcard_" + System.currentTimeMillis() + "." + ext);
+                                  }
+                              }
+                          }
+                      } catch (Throwable t) {
+                          msg = "保存视频失败: " + t;
+                      }
+                      final String out = msg;
+                      ui.post(() -> {
+                          btn.setEnabled(true);
+                          btn.setText("保存视频");
+                          Toast.makeText(this, out, Toast.LENGTH_LONG).show();
+                      });
+                  }).start();
+              }
+
+              private void enableLinks(TextView tv, final String copySource) {
+                  tv.setAutoLinkMask(0);
+                  tv.setLinkTextColor(0xFF1E88E5);
+                  Linkify.addLinks(tv, Linkify.WEB_URLS);
+                  tv.setMovementMethod(LinkMovementMethod.getInstance());
+                  if (copySource != null && !copySource.isEmpty()) {
+                      tv.setOnLongClickListener(v -> {
+                          copyText(copySource);
+                          return true;
+                      });
+                  }
+              }
+
+              private void copyText(String s) {
+                  ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                  if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("dcard", s));
+                  Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
               }
 
               private static String absUrl(String u) {
@@ -832,6 +1085,90 @@ jobs:
                           err.setVisibility(View.VISIBLE);
                       });
                   }).start();
+              }
+
+              private static class Fetch {
+                  byte[] data;
+                  String contentType;
+                  String error;
+              }
+
+              private Fetch fetchFirst(java.util.List<String> urls) {
+                  StringBuilder log = new StringBuilder();
+                  for (String url : urls) {
+                      try {
+                          Request req = new Request.Builder()
+                                  .url(url)
+                                  .header("User-Agent", UA)
+                                  .build();
+                          try (Response r = client.newCall(req).execute()) {
+                              int code = r.code();
+                              String ct = r.header("Content-Type", "");
+                              byte[] data = r.body() == null ? new byte[0] : r.body().bytes();
+                              if (code == 200 && data.length > 0) {
+                                  Fetch f = new Fetch();
+                                  f.data = data;
+                                  f.contentType = ct;
+                                  return f;
+                              }
+                              log.append(url).append(" HTTP ").append(code).append(" ").append(ct).append("; ");
+                          }
+                      } catch (Throwable t) {
+                          log.append(url).append(" ").append(t.getClass().getSimpleName()).append("; ");
+                      }
+                  }
+                  Fetch f = new Fetch();
+                  f.error = log.toString();
+                  return f;
+              }
+
+              private void saveImage(final java.util.List<String> cands, final Button btn) {
+                  btn.setEnabled(false);
+                  btn.setText("保存中...");
+                  new Thread(() -> {
+                      Fetch f = fetchFirst(cands);
+                      String msg;
+                      if (f.data != null) {
+                          String mime = f.contentType == null ? "" : f.contentType;
+                          if (mime.contains(";")) mime = mime.substring(0, mime.indexOf(';')).trim();
+                          if (!mime.startsWith("image/")) mime = "image/jpeg";
+                          String ext = mime.substring(mime.indexOf('/') + 1);
+                          if (ext.equals("jpeg")) ext = "jpg";
+                          msg = saveToGallery(f.data, mime, "dcard_" + System.currentTimeMillis() + "." + ext);
+                      } else {
+                          msg = "图片下载失败: " + cut(String.valueOf(f.error), 140);
+                      }
+                      final String out = msg;
+                      ui.post(() -> {
+                          btn.setEnabled(true);
+                          btn.setText("保存图片");
+                          Toast.makeText(this, out, Toast.LENGTH_LONG).show();
+                      });
+                  }).start();
+              }
+
+              private String saveToGallery(byte[] data, String mime, String name) {
+                  try {
+                      boolean video = mime.startsWith("video/");
+                      ContentValues cv = new ContentValues();
+                      cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                      cv.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                      cv.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                              (video ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES)
+                                      + "/DcardLite");
+                      Uri collection = video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                              : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                      Uri uri = getContentResolver().insert(collection, cv);
+                      if (uri == null) return "保存失败: insert 返回 null";
+                      try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                          if (os == null) return "保存失败: 无输出流";
+                          os.write(data);
+                          os.flush();
+                      }
+                      return "已保存到 " + (video ? "Movies" : "Pictures") + "/DcardLite";
+                  } catch (Throwable t) {
+                      return "保存失败: " + t;
+                  }
               }
 
               private LinearLayout makeHeader(String title, boolean showBack) {
