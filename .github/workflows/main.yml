@@ -121,6 +121,7 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET" />
               <application
                   android:label="Dcard Lite"
+                  android:enableOnBackInvokedCallback="true"
                   android:icon="@mipmap/ic_launcher"
                   android:roundIcon="@mipmap/ic_launcher_round"
                   android:allowBackup="false"
@@ -193,6 +194,7 @@ jobs:
           package com.dcard.lite;
 
           import android.app.Activity;
+          import android.app.Dialog;
           import android.content.ClipData;
           import android.content.ClipboardManager;
           import android.content.ContentValues;
@@ -202,7 +204,9 @@ jobs:
           import android.graphics.BitmapFactory;
           import android.graphics.Typeface;
           import android.graphics.drawable.GradientDrawable;
+          import android.media.ExifInterface;
           import android.net.Uri;
+          import android.os.Build;
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
@@ -219,6 +223,9 @@ jobs:
           import android.view.Gravity;
           import android.view.View;
           import android.view.ViewGroup;
+          import android.window.BackEvent;
+          import android.window.OnBackInvokedCallback;
+          import android.window.OnBackInvokedDispatcher;
           import android.webkit.CookieManager;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebResourceRequest;
@@ -236,7 +243,9 @@ jobs:
           import org.json.JSONArray;
           import org.json.JSONObject;
 
+          import java.io.ByteArrayInputStream;
           import java.io.OutputStream;
+          import java.util.Locale;
           import java.net.URLEncoder;
           import java.nio.charset.StandardCharsets;
           import java.security.MessageDigest;
@@ -299,6 +308,11 @@ jobs:
               private String currentAlias = "";
               private String currentName = "";
               private JSONArray subscribedCache;
+              private ScrollView currentSv;
+              private View backView;
+              private ScrollView backSv;
+              private int backScrollY;
+              private Object backCallback;
 
               @Override
               protected void onCreate(Bundle b) {
@@ -311,6 +325,7 @@ jobs:
                   content = new FrameLayout(this);
                   content.setBackgroundColor(BG);
                   setContentView(content);
+                  setupBackCallback();
                   if (!prefs.getString("access_token", "").isEmpty()) {
                       showMain();
                   } else {
@@ -320,11 +335,66 @@ jobs:
 
               @Override
               public void onBackPressed() {
+                  handleBack();
+              }
+
+              private void handleBack() {
                   if (!nav.isEmpty()) {
                       nav.pop().run();
                       return;
                   }
-                  super.onBackPressed();
+                  finish();
+              }
+
+              private void setupBackCallback() {
+                  if (Build.VERSION.SDK_INT < 33) return;
+                  OnBackInvokedDispatcher d = getOnBackInvokedDispatcher();
+                  if (backCallback != null) {
+                      try {
+                          d.unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
+                      } catch (Throwable ignored) {
+                      }
+                      backCallback = null;
+                  }
+                  boolean anim = prefs.getBoolean("predictive_back", true);
+                  if (Build.VERSION.SDK_INT >= 34 && anim) {
+                      OnBackInvokedDispatcher.OnBackAnimationCallback acb =
+                              new OnBackInvokedDispatcher.OnBackAnimationCallback() {
+                                  @Override
+                                  public void onBackStarted(BackEvent e) {
+                                  }
+
+                                  @Override
+                                  public void onBackProgressed(BackEvent e) {
+                                      try {
+                                          content.setTranslationX(e.getProgress() * content.getWidth() * 0.25f);
+                                      } catch (Throwable ignored) {
+                                      }
+                                  }
+
+                                  @Override
+                                  public void onBackCancelled() {
+                                      content.setTranslationX(0f);
+                                  }
+
+                                  @Override
+                                  public void onBackInvoked() {
+                                      content.setTranslationX(0f);
+                                      handleBack();
+                                  }
+                              };
+                      d.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, acb);
+                      backCallback = acb;
+                  } else {
+                      OnBackInvokedCallback cb = new OnBackInvokedCallback() {
+                          @Override
+                          public void onBackInvoked() {
+                              handleBack();
+                          }
+                      };
+                      d.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+                      backCallback = cb;
+                  }
               }
 
               private void goBack() {
@@ -365,6 +435,38 @@ jobs:
                   b.setClickable(true);
                   b.setFocusable(true);
                   return b;
+              }
+
+              private LinearLayout toggleRow(String label, final String key, final boolean def) {
+                  LinearLayout row = new LinearLayout(this);
+                  row.setOrientation(LinearLayout.HORIZONTAL);
+                  row.setGravity(Gravity.CENTER_VERTICAL);
+                  row.setPadding(0, dp(8), 0, dp(4));
+                  TextView t = new TextView(this);
+                  t.setText(label);
+                  t.setTextSize(15);
+                  t.setTextColor(TEXT);
+                  row.addView(t, new LinearLayout.LayoutParams(
+                          0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  final TextView state = pillButton("", PRIMARY_SOFT, PRIMARY);
+                  final Runnable refresh = new Runnable() {
+                      @Override
+                      public void run() {
+                          boolean on = prefs.getBoolean(key, def);
+                          state.setText(on ? "开" : "关");
+                          state.setBackground(rounded(on ? PRIMARY : 0xFFE7ECF5, 20));
+                          state.setTextColor(on ? 0xFFFFFFFF : TEXT2);
+                      }
+                  };
+                  refresh.run();
+                  state.setOnClickListener(v -> {
+                      boolean on = prefs.getBoolean(key, def);
+                      prefs.edit().putBoolean(key, !on).apply();
+                      refresh.run();
+                      if ("predictive_back".equals(key)) setupBackCallback();
+                  });
+                  row.addView(state);
+                  return row;
               }
 
               private LinearLayout card() {
@@ -864,6 +966,16 @@ jobs:
                       wrap.addView(row2);
                   }
 
+                  LinearLayout setCard = card();
+                  TextView setLabel = new TextView(this);
+                  setLabel.setText("设置");
+                  setLabel.setTextSize(13);
+                  setLabel.setTextColor(TEXT2);
+                  setCard.addView(setLabel);
+                  setCard.addView(toggleRow("预测性返回", "predictive_back", true));
+                  setCard.addView(toggleRow("返回不重载", "back_no_reload", true));
+                  addCard(wrap, setCard);
+
                   TextView logout = pillButton("清除登录态", SURFACE, TEXT2);
                   logout.setBackground(roundedStroke(SURFACE, 20, LINE));
                   logout.setOnClickListener(v -> {
@@ -964,6 +1076,7 @@ jobs:
 
                   content.removeAllViews();
                   content.addView(root);
+                  currentSv = sv;
 
                   if (!query.isEmpty()) loadSearch(query, list, more, nextKey, busy, done, gen);
               }
@@ -1107,6 +1220,7 @@ jobs:
 
                   content.removeAllViews();
                   content.addView(root);
+                  currentSv = sv;
 
                   styleTab(tabHot, true);
                   styleTab(tabNew, false);
@@ -1212,8 +1326,29 @@ jobs:
               private void openPost(final long id) {
                   final String alias = currentAlias;
                   final String name = currentName;
-                  nav.push(() -> showPosts(alias, name));
+                  if (prefs.getBoolean("back_no_reload", true)) {
+                      backView = content.getChildAt(0);
+                      backSv = currentSv;
+                      backScrollY = currentSv != null ? currentSv.getScrollY() : 0;
+                      nav.push(this::restoreBackView);
+                  } else {
+                      nav.push(() -> showPosts(alias, name));
+                  }
                   showDetail(id);
+              }
+
+              private void restoreBackView() {
+                  if (backView == null) {
+                      showMain();
+                      return;
+                  }
+                  content.removeAllViews();
+                  content.addView(backView);
+                  currentSv = backSv;
+                  if (backSv != null) {
+                      final int y = backScrollY;
+                      backSv.post(() -> backSv.scrollTo(0, y));
+                  }
               }
 
               private void showDetail(final long id) {
@@ -1239,6 +1374,7 @@ jobs:
                           ui.post(() -> {
                               root.removeView(loading);
                               ScrollView sv = new ScrollView(this);
+                              currentSv = sv;
                               LinearLayout wrap = new LinearLayout(this);
                               wrap.setOrientation(LinearLayout.VERTICAL);
                               wrap.setPadding(0, dp(8), 0, dp(20));
@@ -1350,13 +1486,24 @@ jobs:
                           best.put(key, m);
                       }
                   }
-                  for (JSONObject m : best.values()) addMediaItem(m, box);
+                  java.util.ArrayList<JSONObject> imgs = new java.util.ArrayList<>();
+                  java.util.ArrayList<JSONObject> others = new java.util.ArrayList<>();
+                  for (JSONObject m : best.values()) {
+                      String type = m.optString("type", "");
+                      if (type.equals("image/thumbnail")) continue;
+                      if (type.startsWith("video/")) {
+                          others.add(m);
+                      } else if (type.isEmpty() || type.startsWith("image/")) {
+                          imgs.add(m);
+                      }
+                  }
+                  if (!imgs.isEmpty()) addImageGrid(imgs, box);
+                  for (JSONObject m : others) addMediaItem(m, box);
               }
 
               private void addMediaItem(JSONObject m, LinearLayout box) {
                   if (m == null) return;
                   String type = m.optString("type", "");
-                  if (type.equals("image/thumbnail")) return;
                   if (type.equals("video/megapx")) {
                       addVideoItem(m, box);
                   } else if (type.startsWith("video/")) {
@@ -1365,8 +1512,6 @@ jobs:
                       tv.setTextColor(TEXT2);
                       tv.setText("外部视频(" + type + ")暂不支持播放");
                       box.addView(tv);
-                  } else if (type.isEmpty() || type.startsWith("image/")) {
-                      addImageItem(m, box);
                   }
               }
 
@@ -1391,35 +1536,249 @@ jobs:
                   return cands;
               }
 
-              private void addImageItem(JSONObject m, LinearLayout box) {
-                  String type = m.optString("type", "");
-                  java.util.ArrayList<String> cands = imageCands(m);
-                  if (cands.isEmpty()) return;
-                  ImageView iv = new ImageView(this);
+              private java.util.ArrayList<String> thumbCands(JSONObject m) {
+                  java.util.ArrayList<String> cands = new java.util.ArrayList<>();
+                  String norm = absUrl(m.optString("normalizedUrl", ""));
+                  if (!norm.isEmpty()) {
+                      String base = norm.endsWith("/") ? norm.substring(0, norm.length() - 1) : norm;
+                      String last = base.substring(base.lastIndexOf('/') + 1);
+                      if (last.indexOf('.') >= 0) {
+                          cands.add(base);
+                      } else {
+                          cands.add(base + "/640.webp");
+                          cands.add(base + "/320.webp");
+                          cands.add(base + "/1280.webp");
+                          cands.add(base);
+                      }
+                  }
+                  String orig = absUrl(m.optString("url", ""));
+                  if (!orig.isEmpty()) cands.add(orig);
+                  String thumb = absUrl(m.optString("thumbnail", ""));
+                  if (!thumb.isEmpty()) cands.add(thumb);
+                  return cands;
+              }
+
+              private java.util.ArrayList<String> viewerCands(JSONObject m) {
+                  java.util.ArrayList<String> cands = new java.util.ArrayList<>();
+                  String orig = absUrl(m.optString("url", ""));
+                  if (!orig.isEmpty()) cands.add(orig);
+                  String norm = absUrl(m.optString("normalizedUrl", ""));
+                  if (!norm.isEmpty()) {
+                      String base = norm.endsWith("/") ? norm.substring(0, norm.length() - 1) : norm;
+                      String last = base.substring(base.lastIndexOf('/') + 1);
+                      if (last.indexOf('.') >= 0) {
+                          cands.add(base);
+                      } else {
+                          cands.add(base + "/full.webp");
+                          cands.add(base + "/1280.webp");
+                          cands.add(base);
+                      }
+                  }
+                  String thumb = absUrl(m.optString("thumbnail", ""));
+                  if (!thumb.isEmpty()) cands.add(thumb);
+                  return cands;
+              }
+
+              private void addImageGrid(java.util.List<JSONObject> imgs, LinearLayout box) {
+                  int n = imgs.size();
+                  if (n == 1) {
+                      JSONObject m = imgs.get(0);
+                      String type = m.optString("type", "");
+                      java.util.ArrayList<String> cands = imageCands(m);
+                      if (cands.isEmpty()) return;
+                      ImageView iv = new ImageView(this);
+                      iv.setAdjustViewBounds(true);
+                      iv.setLayoutParams(new LinearLayout.LayoutParams(
+                              ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                      iv.setPadding(0, dp(10), 0, dp(4));
+                      iv.setBackground(rounded(0xFFEEF1F7, 12));
+                      iv.setClipToOutline(true);
+                      final java.util.ArrayList<String> vc = viewerCands(m);
+                      iv.setOnClickListener(v -> openViewer(vc));
+                      TextView save = pillButton("保存图片", PRIMARY_SOFT, PRIMARY);
+                      save.setOnClickListener(v -> saveImage(cands, save));
+                      LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                              ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                      slp.setMargins(0, dp(4), 0, dp(2));
+                      TextView err = new TextView(this);
+                      err.setTextSize(11);
+                      err.setTextColor(TEXT2);
+                      err.setPadding(0, 0, 0, dp(6));
+                      err.setVisibility(View.GONE);
+                      box.addView(iv);
+                      box.addView(save, slp);
+                      box.addView(err);
+                      final String dbg = "type=" + type
+                              + " · norm=" + cut(m.optString("normalizedUrl", ""), 80)
+                              + " · url=" + cut(m.optString("url", ""), 60)
+                              + " · thumb=" + cut(m.optString("thumbnail", ""), 60);
+                      loadImage(cands, iv, err, dbg);
+                      return;
+                  }
+                  int cols = n == 2 ? 2 : 3;
+                  for (int i = 0; i < n; i += cols) {
+                      LinearLayout row = new LinearLayout(this);
+                      row.setOrientation(LinearLayout.HORIZONTAL);
+                      for (int j = i; j < Math.min(i + cols, n); j++) {
+                          JSONObject m = imgs.get(j);
+                          ImageView iv = new ImageView(this);
+                          LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(104), 1f);
+                          lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                          iv.setLayoutParams(lp);
+                          iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                          iv.setBackground(rounded(0xFFEEF1F7, 10));
+                          iv.setClipToOutline(true);
+                          final java.util.ArrayList<String> vc = viewerCands(m);
+                          iv.setOnClickListener(v -> openViewer(vc));
+                          row.addView(iv);
+                          loadImage(thumbCands(m), iv, null, "");
+                      }
+                      box.addView(row);
+                  }
+                  TextView hint = new TextView(this);
+                  hint.setText("共 " + n + " 张图 · 点图查看大图与 EXIF");
+                  hint.setTextSize(11);
+                  hint.setTextColor(TEXT2);
+                  hint.setPadding(dp(2), dp(6), 0, dp(4));
+                  box.addView(hint);
+              }
+
+              private void openViewer(final java.util.List<String> cands) {
+                  final Dialog dlg = new Dialog(this);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setBackgroundColor(0xFF000000);
+                  ScrollView sv = new ScrollView(this);
+                  LinearLayout inner = new LinearLayout(this);
+                  inner.setOrientation(LinearLayout.VERTICAL);
+                  inner.setPadding(dp(8), dp(8), dp(8), dp(8));
+                  final ImageView iv = new ImageView(this);
                   iv.setAdjustViewBounds(true);
                   iv.setLayoutParams(new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                  iv.setPadding(0, dp(10), 0, dp(4));
-                  iv.setBackground(rounded(0xFFEEF1F7, 12));
-                  iv.setClipToOutline(true);
-                  TextView save = pillButton("保存图片", PRIMARY_SOFT, PRIMARY);
-                  save.setOnClickListener(v -> saveImage(cands, save));
-                  LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                  inner.addView(iv);
+                  final TextView info = new TextView(this);
+                  info.setTextColor(0xFFE8EAED);
+                  info.setTextSize(12);
+                  info.setPadding(0, dp(10), 0, dp(10));
+                  info.setText("加载中…");
+                  inner.addView(info);
+                  sv.addView(inner);
+                  box.addView(sv, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                  LinearLayout btns = new LinearLayout(this);
+                  btns.setOrientation(LinearLayout.HORIZONTAL);
+                  btns.setPadding(dp(8), dp(4), dp(8), dp(10));
+                  final TextView save = pillButton("保存图片", 0xFF2A2D31, 0xFFFFFFFF);
+                  TextView close = pillButton("关闭", 0xFF2A2D31, 0xFFFFFFFF);
+                  close.setOnClickListener(v -> dlg.dismiss());
+                  btns.addView(save);
+                  LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                  slp.setMargins(0, dp(4), 0, dp(2));
-                  TextView err = new TextView(this);
-                  err.setTextSize(11);
-                  err.setTextColor(TEXT2);
-                  err.setPadding(0, 0, 0, dp(6));
-                  err.setVisibility(View.GONE);
-                  box.addView(iv);
-                  box.addView(save, slp);
-                  box.addView(err);
-                  final String dbg = "type=" + type
-                          + " · norm=" + cut(m.optString("normalizedUrl", ""), 80)
-                          + " · url=" + cut(m.optString("url", ""), 60)
-                          + " · thumb=" + cut(m.optString("thumbnail", ""), 60);
-                  loadImage(cands, iv, err, dbg);
+                  blp.setMargins(dp(8), 0, 0, 0);
+                  btns.addView(close, blp);
+                  box.addView(btns);
+                  dlg.setContentView(box);
+                  dlg.show();
+                  if (dlg.getWindow() != null) {
+                      dlg.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                              ViewGroup.LayoutParams.MATCH_PARENT);
+                      dlg.getWindow().setBackgroundDrawable(rounded(0xFF000000, 0));
+                  }
+                  new Thread(() -> {
+                      Fetch f = fetchFirst(cands);
+                      if (f.data == null) {
+                          final String err = String.valueOf(f.error);
+                          ui.post(() -> info.setText("加载失败: " + cut(err, 300)));
+                          return;
+                      }
+                      BitmapFactory.Options o = new BitmapFactory.Options();
+                      o.inJustDecodeBounds = true;
+                      BitmapFactory.decodeByteArray(f.data, 0, f.data.length, o);
+                      final int origW = o.outWidth;
+                      final int origH = o.outHeight;
+                      int sample = 1;
+                      int screenW = getResources().getDisplayMetrics().widthPixels;
+                      while (origW / sample > screenW * 2) sample *= 2;
+                      o.inJustDecodeBounds = false;
+                      o.inSampleSize = sample;
+                      final Bitmap bmp = BitmapFactory.decodeByteArray(f.data, 0, f.data.length, o);
+                      final String infoText = describeImage(f, origW, origH);
+                      final byte[] data = f.data;
+                      final String mime0 = f.contentType;
+                      ui.post(() -> {
+                          if (bmp != null) iv.setImageBitmap(bmp);
+                          info.setText(infoText);
+                          save.setOnClickListener(v -> {
+                              String mime = mime0 == null ? "" : mime0;
+                              if (mime.contains(";")) mime = mime.substring(0, mime.indexOf(';')).trim();
+                              if (!mime.startsWith("image/")) mime = "image/jpeg";
+                              String ext = mime.substring(mime.indexOf('/') + 1);
+                              if (ext.equals("jpeg")) ext = "jpg";
+                              saveImageBytes(data, mime, ext, save);
+                          });
+                      });
+                  }).start();
+              }
+
+              private String describeImage(Fetch f, int w, int h) {
+                  StringBuilder sb = new StringBuilder();
+                  String mime = f.contentType == null ? "" : f.contentType;
+                  if (mime.contains(";")) mime = mime.substring(0, mime.indexOf(';')).trim();
+                  if (mime.isEmpty()) mime = "image/jpeg";
+                  sb.append("分辨率: ").append(w).append(" × ").append(h)
+                          .append("   大小: ").append(String.format(Locale.US, "%.2f MB", f.data.length / 1048576.0))
+                          .append("   类型: ").append(mime).append('\n');
+                  try {
+                      ExifInterface ex = new ExifInterface(new ByteArrayInputStream(f.data));
+                      String make = ex.getAttribute(ExifInterface.TAG_MAKE);
+                      String model = ex.getAttribute(ExifInterface.TAG_MODEL);
+                      if ((make != null && !make.isEmpty()) || (model != null && !model.isEmpty())) {
+                          sb.append("设备: ").append(make == null ? "" : make).append(' ')
+                                  .append(model == null ? "" : model).append('\n');
+                      }
+                      String dt = ex.getAttribute(ExifInterface.TAG_DATETIME);
+                      if (dt != null && !dt.isEmpty()) sb.append("拍摄时间: ").append(dt).append('\n');
+                      String fn = ex.getAttribute(ExifInterface.TAG_F_NUMBER);
+                      String et = ex.getAttribute(ExifInterface.TAG_EXPOSURE_TIME);
+                      String iso = ex.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY);
+                      if ((fn != null && !fn.isEmpty()) || (et != null && !et.isEmpty())
+                              || (iso != null && !iso.isEmpty())) {
+                          sb.append("参数: ");
+                          if (fn != null && !fn.isEmpty()) sb.append("f/").append(fn).append(' ');
+                          if (et != null && !et.isEmpty()) sb.append(et).append("s ");
+                          if (iso != null && !iso.isEmpty()) sb.append("ISO ").append(iso);
+                          sb.append('\n');
+                      }
+                      String fl = ex.getAttribute(ExifInterface.TAG_FOCAL_LENGTH);
+                      if (fl != null && !fl.isEmpty()) sb.append("焦距: ").append(fl).append('\n');
+                      String sw = ex.getAttribute(ExifInterface.TAG_SOFTWARE);
+                      if (sw != null && !sw.isEmpty()) sb.append("软件: ").append(sw).append('\n');
+                      double[] latLng = ex.getLatLong();
+                      if (latLng != null) {
+                          sb.append("位置: ").append(String.format(Locale.US, "%.6f, %.6f",
+                                  latLng[0], latLng[1])).append('\n');
+                      }
+                  } catch (Throwable t) {
+                      sb.append("EXIF: 无（").append(t.getClass().getSimpleName()).append("）\n");
+                  }
+                  return sb.toString();
+              }
+
+              private void saveImageBytes(final byte[] data, final String mime, final String ext,
+                                          final TextView btn) {
+                  btn.setEnabled(false);
+                  btn.setText("保存中...");
+                  new Thread(() -> {
+                      String msg = saveToGallery(data, mime,
+                              "dcard_" + System.currentTimeMillis() + "." + ext);
+                      final String out = msg;
+                      ui.post(() -> {
+                          btn.setEnabled(true);
+                          btn.setText("保存图片");
+                          Toast.makeText(this, out, Toast.LENGTH_LONG).show();
+                      });
+                  }).start();
               }
 
               private static String videoIdOf(JSONObject m) {
@@ -1694,8 +2053,10 @@ jobs:
                                           Bitmap b = bmp;
                                           ui.post(() -> {
                                               iv.setImageBitmap(b);
-                                              err.setText("");
-                                              err.setVisibility(View.GONE);
+                                              if (err != null) {
+                                                  err.setText("");
+                                                  err.setVisibility(View.GONE);
+                                              }
                                           });
                                           return;
                                       }
@@ -1714,8 +2075,10 @@ jobs:
                       }
                       String msg = "图片加载失败:\n" + cut(dbg, 240) + "\n" + log;
                       ui.post(() -> {
-                          err.setText(msg);
-                          err.setVisibility(View.VISIBLE);
+                          if (err != null) {
+                              err.setText(msg);
+                              err.setVisibility(View.VISIBLE);
+                          }
                       });
                   }).start();
               }
