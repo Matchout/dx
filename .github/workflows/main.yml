@@ -13,6 +13,7 @@ permissions:
   contents: read
 jobs:
   build:
+    if: "!contains(github.event.head_commit.message, '[recheck-upgrade]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -112,7 +113,7 @@ jobs:
           if-no-files-found: error
 
   upgrade:
-    if: inputs.previous_run != '' || endsWith(github.event.head_commit.message, '[verify-upgrade]')
+    if: contains(github.event.head_commit.message, '[recheck-upgrade]') || inputs.previous_run != '' || endsWith(github.event.head_commit.message, '[verify-upgrade]')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -121,6 +122,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      RECHECK: ${{ contains(github.event.head_commit.message, '[recheck-upgrade]') }}
       PREVIOUS: ${{ inputs.previous_run }}
     steps:
       - name: Start Android emulator
@@ -140,18 +142,44 @@ jobs:
           done
           echo "Testing on $image"
           sdkmanager --install emulator platform-tools "$image"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | avdmanager create avd -n upgrade -k "$image" --force
+          avdmanager list avd
+          if [[ ! -f "$ANDROID_AVD_HOME/upgrade.ini" ]]; then
+            ini=$(find "$HOME" "$RUNNER_TEMP" -name upgrade.ini -print -quit)
+            if [[ -n "$ini" ]]; then
+              export ANDROID_AVD_HOME="$(dirname "$ini")"
+            else
+              cfg=$(find "$HOME" "$RUNNER_TEMP" -path '*/upgrade.avd/config.ini' -print -quit)
+              test -n "$cfg"
+              printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=%s\n' "$(dirname "$cfg")" "$(cut -d';' -f2 <<< "$image")" > "$ANDROID_AVD_HOME/upgrade.ini"
+            fi
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx upgrade
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" @upgrade -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" @upgrade -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           echo "EMU_PID=$!" >> "$GITHUB_ENV"
       - name: Fetch both signed builds
         run: |
           set -euo pipefail
+          current=$GITHUB_RUN_ID
+          if [[ "$RECHECK" == true ]]; then
+            mapfile -t runs < <(gh api "repos/$GH_REPO/actions/workflows/main.yml/runs?branch=main&status=completed&per_page=50" --jq '.workflow_runs[].id')
+            signed=()
+            for run in "${runs[@]}"; do
+              if gh api "repos/$GH_REPO/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired == false) | .name' | grep -q '^DcardLite-2.1.'; then signed+=("$run"); fi
+              if [[ ${#signed[@]} == 2 ]]; then break; fi
+            done
+            current=${signed[0]}
+            PREVIOUS=${signed[1]}
+          fi
+          echo "EXPECTED=$(gh api "repos/$GH_REPO/actions/runs/$current" --jq .run_number)" >> "$GITHUB_ENV"
           if [[ -z "$PREVIOUS" ]]; then
             PREVIOUS=$(gh api "repos/$GH_REPO/actions/workflows/main.yml/runs?branch=main&per_page=50" --jq ".workflow_runs[] | select(.run_number == $((GITHUB_RUN_NUMBER-1))) | .id")
           fi
           [[ "$PREVIOUS" =~ ^[0-9]+$ ]]
-          for pair in "old:$PREVIOUS" "new:$GITHUB_RUN_ID"; do
+          for pair in "old:$PREVIOUS" "new:$current"; do
             dir=${pair%:*}
             id=${pair#*:}
             for i in {1..50}; do
@@ -181,7 +209,7 @@ jobs:
             grep -m1 'firstInstallTime=' "$dir.info" > "$dir.time"
           done
           cmp old.time new.time
-          grep -F "versionName=2.1.$GITHUB_RUN_NUMBER" new.info
+          grep -F "versionName=2.1.$EXPECTED" new.info
           echo 'Upgrade verified without uninstall'
       - if: always()
         run: '"$ANDROID_HOME/platform-tools/adb" emu kill || true'
