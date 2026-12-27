@@ -8,3 +8,4 @@ local.properties
 *.apk
 *.der
 .env
+app/src/debug/assets/

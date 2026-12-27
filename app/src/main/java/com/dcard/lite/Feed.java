@@ -149,7 +149,8 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
             t.setTextSize(size);
             t.setMaxLines(2);
             t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            t.setPadding(0,6,0,6);
+            int pad=Math.round(3*box.getResources().getDisplayMetrics().density);
+            t.setPadding(0,pad,0,pad);
             box.addView(t);
             return t;
         }

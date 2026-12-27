@@ -66,8 +66,24 @@ jobs:
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
           echo "GRADLE_BIN=$RUNNER_TEMP/gradle-9.5.0/bin" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/gradle-9.5.0/bin/gradle" --version
+      - name: Generate local video fixtures for the debug variant
+        if: contains(github.event.head_commit.message, '[media-test]')
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          bash ci/fixtures.sh
+          echo "MEDIA_TASK=:app:assembleDebug" >> "$GITHUB_ENV"
       - name: Test and build optimized APK
-        run: '"$GRADLE_BIN/gradle" :app:testDebugUnitTest :app:assembleRelease --no-daemon'
+        run: '"$GRADLE_BIN/gradle" :app:testDebugUnitTest :app:assembleRelease ${MEDIA_TASK:-} --no-daemon'
+      - uses: actions/upload-artifact@v4
+        if: contains(github.event.head_commit.message, '[media-test]')
+        with:
+          name: Internal-MediaTest
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 1
+          if-no-files-found: error
       - uses: actions/checkout@v4
         if: contains(github.event.head_commit.message, '[restore-15]')
         with:
@@ -255,6 +271,17 @@ jobs:
           grep -q '复制登录诊断' "$RUNNER_TEMP/login.xml" && echo "Login diagnostics button visible" || echo "Login layout not detected"
           rm -f "$RUNNER_TEMP/login.xml"
           adb shell rm -f /sdcard/login.xml
+      - uses: actions/checkout@v4
+        if: contains(github.event.head_commit.message, '[media-test]')
+        with:
+          persist-credentials: false
+          path: tests
+      - name: Exercise gallery gestures and video rendering
+        if: contains(github.event.head_commit.message, '[media-test]')
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          gh run download "$GITHUB_RUN_ID" -n Internal-MediaTest -D probe
+          bash tests/ci/media-test.sh
       - name: Verify restoration over both versions
         if: contains(github.event.head_commit.message, '[restore-15]')
         run: |

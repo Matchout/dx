@@ -121,6 +121,25 @@ public class MainActivity extends Activity {
     private Vault vault;
     private int subsGeneration;
 
+    private MediaDialog viewer;
+
+    private void showMedia(MediaDialog next) {
+        if (viewer!=null) viewer.dismiss();
+        viewer=next;
+        next.setOnDismissListener(dialog -> { if (viewer==next) viewer=null; });
+        next.show();
+    }
+
+    @Override protected void onPause() {
+        if (viewer instanceof VideoViewer v) v.pauseForBackground();
+        super.onPause();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (viewer instanceof VideoViewer v) v.foreground();
+    }
+
     private void disposeWeb() {
         if (web == null) return;
         web.removeJavascriptInterface("native");
@@ -134,6 +153,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (viewer!=null) viewer.dismiss();
         disposeWeb();
         if (session != null) session.close(false);
         client.dispatcher().cancelAll();
@@ -268,6 +288,26 @@ public class MainActivity extends Activity {
         return v;
     }
 
+    private Drawable press(int color,int radius) {
+        return new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x283b82f6),
+                rounded(color,radius),rounded(0xffffffff,radius));
+    }
+
+    private void styleInput(EditText field,TextView action) {
+        field.setTextColor(TEXT);
+        field.setHintTextColor(0xff747e8c);
+        field.setMinHeight(dp(46));
+        field.setBackground(roundedStroke(0xfff7f9fc,14,LINE));
+        field.setPadding(dp(12),dp(8),dp(12),dp(8));
+        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        field.setOnEditorActionListener((v,id,e) -> {
+            if (id!=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
+            action.performClick();
+            return true;
+        });
+    }
+
     private TextView pillButton(String text, int bg, int fg) {
         TextView b = new TextView(this);
         b.setText(text);
@@ -275,7 +315,9 @@ public class MainActivity extends Activity {
         b.setTextColor(fg);
         b.setGravity(Gravity.CENTER);
         b.setPadding(dp(14), dp(9), dp(14), dp(9));
-        b.setBackground(rounded(bg, 20));
+        b.setMinHeight(dp(44));
+        b.setMinWidth(dp(48));
+        b.setBackground(press(bg,22));
         b.setClickable(true);
         b.setFocusable(true);
         return b;
@@ -292,23 +334,19 @@ public class MainActivity extends Activity {
         t.setTextColor(TEXT);
         row.addView(t, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        final TextView state = pillButton("", PRIMARY_SOFT, PRIMARY);
-        final Runnable refresh = new Runnable() {
-            @Override
-            public void run() {
-                boolean on = prefs.getBoolean(key, def);
-                state.setText(on ? "开" : "关");
-                state.setBackground(rounded(on ? PRIMARY : 0xFFE7ECF5, 20));
-                state.setTextColor(on ? 0xFFFFFFFF : TEXT2);
-            }
-        };
-        refresh.run();
-        state.setOnClickListener(v -> {
-            boolean on = prefs.getBoolean(key, def);
-            prefs.edit().putBoolean(key, !on).apply();
-            refresh.run();
+        android.widget.Switch state=new android.widget.Switch(this);
+        state.setChecked(prefs.getBoolean(key,def));
+        state.setShowText(false);
+        state.setContentDescription(label);
+        state.setMinHeight(dp(48));
+        int[][] states={{android.R.attr.state_checked},{}};
+        state.setThumbTintList(new android.content.res.ColorStateList(states,new int[]{PRIMARY,0xfff7f9fc}));
+        state.setTrackTintList(new android.content.res.ColorStateList(states,new int[]{0xffb4cfff,0xffbbc4d0}));
+        state.setOnCheckedChangeListener((button,on)->{
+            prefs.edit().putBoolean(key,on).apply();
             if ("predictive_back".equals(key)) setupBackCallback();
         });
+        row.setOnClickListener(v -> state.toggle());
         row.addView(state);
         return row;
     }
@@ -316,7 +354,7 @@ public class MainActivity extends Activity {
     LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(rounded(SURFACE, 14));
+        c.setBackground(rounded(SURFACE, 16));
         c.setPadding(dp(16), dp(14), dp(16), dp(14));
         return c;
     }
@@ -334,16 +372,17 @@ public class MainActivity extends Activity {
         t.setTextSize(14);
         t.setGravity(Gravity.CENTER);
         t.setPadding(0, dp(9), 0, dp(9));
+        t.setMinHeight(dp(40));
         return t;
     }
 
     private void styleTab(TextView t, boolean active) {
         if (active) {
-            t.setBackground(rounded(SURFACE, 18));
+            t.setBackground(press(SURFACE, 20));
             t.setTextColor(PRIMARY);
             t.setTypeface(Typeface.DEFAULT_BOLD);
         } else {
-            t.setBackgroundColor(0x00000000);
+            t.setBackground(press(0,20));
             t.setTextColor(TEXT2);
             t.setTypeface(Typeface.DEFAULT);
         }
@@ -587,7 +626,8 @@ public class MainActivity extends Activity {
         chip.setTextColor(TEXT);
         chip.setGravity(Gravity.CENTER);
         chip.setPadding(dp(10), dp(12), dp(10), dp(12));
-        chip.setBackground(roundedStroke(SURFACE, 14, LINE));
+        chip.setMinHeight(dp(72));
+        chip.setBackground(press(SURFACE, 16));
         chip.setOnClickListener(v -> openForum(alias, name));
         return chip;
     }
@@ -658,7 +698,17 @@ public class MainActivity extends Activity {
                 lp.setMargins(dp(6), dp(5), dp(6), dp(5));
                 row.addView(chipForForum(alias, name), lp);
             }
+            finishForumRow(row);
             wrap.addView(row);
+        }
+    }
+
+    private void finishForumRow(LinearLayout row) {
+        row.setPadding(dp(6),0,dp(6),0);
+        if (row.getChildCount()==1) {
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,1,1);
+            lp.setMargins(dp(6),0,dp(6),0);
+            row.addView(new View(this),lp);
         }
     }
 
@@ -687,7 +737,7 @@ public class MainActivity extends Activity {
         sInput.setHint("输入关键字");
         sInput.setTextSize(15);
         sInput.setSingleLine(true);
-        sInput.setBackground(null);
+        sRow.setPadding(0,dp(8),0,0);
         sRow.addView(sInput, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView sGo = pillButton("搜索", PRIMARY, 0xFFFFFFFF);
@@ -695,7 +745,10 @@ public class MainActivity extends Activity {
             String q = String.valueOf(sInput.getText()).trim();
             if (!q.isEmpty()) openSearch(q);
         });
-        sRow.addView(sGo);
+        styleInput(sInput,sGo);
+        LinearLayout.LayoutParams searchParams=new LinearLayout.LayoutParams(-2,-2);
+        searchParams.leftMargin=dp(8);
+        sRow.addView(sGo,searchParams);
         searchCard.addView(sRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         addCard(wrap, searchCard);
@@ -711,17 +764,20 @@ public class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         final EditText input = new EditText(this);
-        input.setHint("看板 alias，如 funny");
+        input.setHint("看板名称，例如 funny");
         input.setTextSize(15);
         input.setSingleLine(true);
-        input.setBackground(null);
+        row.setPadding(0,dp(8),0,0);
         row.addView(input, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView go = pillButton("进入", PRIMARY, 0xFFFFFFFF);
         go.setOnClickListener(v -> {
             String a = String.valueOf(input.getText()).trim();
             if (!a.isEmpty()) openForum(a, a);
         });
-        row.addView(go);
+        styleInput(input,go);
+        LinearLayout.LayoutParams goParams=new LinearLayout.LayoutParams(-2,-2);
+        goParams.leftMargin=dp(8);
+        row.addView(go,goParams);
         aliasCard.addView(row, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         addCard(wrap, aliasCard);
@@ -782,6 +838,7 @@ public class MainActivity extends Activity {
                 clp.setMargins(dp(6), dp(5), dp(6), dp(5));
                 row2.addView(chipForForum(alias, name), clp);
             }
+            finishForumRow(row2);
             wrap.addView(row2);
         }
 
@@ -856,6 +913,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         glp.setMargins(dp(8), 0, 0, 0);
         bar.addView(go, glp);
+        styleInput(input,go);
         root.addView(bar);
 
         final String[] active = {query};
@@ -888,14 +946,14 @@ public class MainActivity extends Activity {
         LinearLayout tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
         tabBar.setPadding(dp(4), dp(4), dp(4), dp(4));
-        tabBar.setBackground(rounded(TAB_BAR, 22));
+        tabBar.setBackground(rounded(TAB_BAR, 24));
         final TextView tabHot = tabView("热门");
         final TextView tabNew = tabView("最新");
         tabBar.addView(tabHot, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         tabBar.addView(tabNew, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.setMargins(dp(14), dp(10), dp(14), dp(2));
+        tlp.setMargins(dp(12), dp(10), dp(12), dp(4));
         root.addView(tabBar, tlp);
 
         Feed feed = new Feed(this, root, alias, session,
@@ -1017,7 +1075,7 @@ public class MainActivity extends Activity {
                     });
                 });
             } catch (Exception t) {
-                ui.post(() -> loading.setText("加载失败: " + t));
+                ui.post(() -> loading.setText("文章加载失败，请返回重试"));
             }
         });
     }
@@ -1028,7 +1086,7 @@ public class MainActivity extends Activity {
             if (c == null) continue;
             LinearLayout cc = new LinearLayout(this);
             cc.setOrientation(LinearLayout.VERTICAL);
-            cc.setBackground(rounded(SURFACE, 14));
+            cc.setBackground(rounded(SURFACE, 16));
             cc.setPadding(dp(16), dp(12), dp(16), dp(12));
             String ccontent = c.optString("content", "");
             TextView ct = new TextView(this);
@@ -1092,17 +1150,7 @@ public class MainActivity extends Activity {
     }
 
     private void addMediaItem(JSONObject m, LinearLayout box) {
-        if (m == null) return;
-        String type = m.optString("type", "");
-        if (type.equals("video/megapx")) {
-            addVideoItem(m, box);
-        } else if (type.startsWith("video/")) {
-            TextView tv = new TextView(this);
-            tv.setTextSize(11);
-            tv.setTextColor(TEXT2);
-            tv.setText("外部视频(" + type + ")暂不支持播放");
-            box.addView(tv);
-        }
+        if (m!=null) addVideoItem(m,box);
     }
 
     private java.util.ArrayList<String> imageCands(JSONObject m) {
@@ -1170,148 +1218,72 @@ public class MainActivity extends Activity {
     }
 
     private void addImageGrid(java.util.List<JSONObject> imgs, LinearLayout box) {
-        int n = imgs.size();
-        if (n == 1) {
-            JSONObject m = imgs.get(0);
-            String type = m.optString("type", "");
-            java.util.ArrayList<String> cands = imageCands(m);
-            if (cands.isEmpty()) return;
-            ImageView iv = new ImageView(this);
-            iv.setAdjustViewBounds(true);
-            iv.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            iv.setPadding(0, dp(10), 0, dp(4));
-            iv.setBackground(rounded(0xFFEEF1F7, 12));
-            iv.setClipToOutline(true);
-            final java.util.ArrayList<String> vc = viewerCands(m);
-            iv.setOnClickListener(v -> openViewer(vc));
-            TextView save = pillButton("保存图片", PRIMARY_SOFT, PRIMARY);
-            save.setOnClickListener(v -> saveImage(cands, save));
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            slp.setMargins(0, dp(4), 0, dp(2));
-            TextView err = new TextView(this);
-            err.setTextSize(11);
-            err.setTextColor(TEXT2);
-            err.setPadding(0, 0, 0, dp(6));
-            err.setVisibility(View.GONE);
-            box.addView(iv);
-            box.addView(save, slp);
-            box.addView(err);
-            final String dbg = "type=" + type
-                    + " · norm=" + cut(m.optString("normalizedUrl", ""), 80)
-                    + " · url=" + cut(m.optString("url", ""), 60)
-                    + " · thumb=" + cut(m.optString("thumbnail", ""), 60);
-            loadImage(cands, iv, err, dbg);
-            return;
-        }
-        int cols = n == 2 ? 2 : 3;
-        for (int i = 0; i < n; i += cols) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            for (int j = i; j < Math.min(i + cols, n); j++) {
-                JSONObject m = imgs.get(j);
-                ImageView iv = new ImageView(this);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(104), 1f);
-                lp.setMargins(dp(3), dp(3), dp(3), dp(3));
-                iv.setLayoutParams(lp);
-                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                iv.setBackground(rounded(0xFFEEF1F7, 10));
+        int n=imgs.size();
+        int cols=n==1 ? 1 : n==2 || n==4 ? 2 : 3;
+        for (int i=0;i<n;i+=cols) {
+            LinearLayout row=new LinearLayout(this);
+            row.setPadding(0,i==0?dp(10):0,0,0);
+            for (int j=i;j<i+cols;j++) {
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,n==1?-2:dp(cols==2?148:104),1);
+                lp.setMargins(j==i?0:dp(3),0,j==i+cols-1?0:dp(3),dp(6));
+                if (j>=n) { row.addView(new View(this),lp); continue; }
+                final int index=j;
+                ImageView iv=new ImageView(this);
+                iv.setAdjustViewBounds(n==1);
+                iv.setMinimumHeight(dp(88));
+                iv.setScaleType(n==1?ImageView.ScaleType.FIT_CENTER:ImageView.ScaleType.CENTER_CROP);
+                iv.setBackground(rounded(0xffeaf0f6,12));
                 iv.setClipToOutline(true);
-                final java.util.ArrayList<String> vc = viewerCands(m);
-                iv.setOnClickListener(v -> openViewer(vc));
-                row.addView(iv);
-                loadImage(thumbCands(m), iv, null, "");
+                iv.setContentDescription("查看图片 "+(j+1)+" / "+n);
+                iv.setOnClickListener(v -> openViewer(imgs,index));
+                row.addView(iv,lp);
+                loadImage(n==1?imageCands(imgs.get(j)):thumbCands(imgs.get(j)),iv);
             }
             box.addView(row);
         }
-        TextView hint = new TextView(this);
-        hint.setText("共 " + n + " 张图 · 点图查看大图与 EXIF");
-        hint.setTextSize(11);
-        hint.setTextColor(TEXT2);
-        hint.setPadding(dp(2), dp(6), 0, dp(4));
-        box.addView(hint);
+        if (n==1) {
+            TextView save=pillButton("保存图片",PRIMARY_SOFT,PRIMARY);
+            save.setOnClickListener(v -> saveImage(viewerCands(imgs.get(0)),save));
+            box.addView(save,new LinearLayout.LayoutParams(-2,-2));
+        } else {
+            TextView hint=new TextView(this);
+            hint.setText(n+" 张图片  ·  左右滑动浏览");
+            hint.setTextSize(12);
+            hint.setTextColor(TEXT2);
+            hint.setPadding(0,dp(2),0,dp(2));
+            box.addView(hint);
+        }
     }
 
-    private void openViewer(final java.util.List<String> cands) {
-        final Dialog dlg = new Dialog(this);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackgroundColor(0xFF000000);
-        ScrollView sv = new ScrollView(this);
-        LinearLayout inner = new LinearLayout(this);
-        inner.setOrientation(LinearLayout.VERTICAL);
-        inner.setPadding(dp(8), dp(8), dp(8), dp(8));
-        final ImageView iv = new ImageView(this);
-        iv.setAdjustViewBounds(true);
-        iv.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        inner.addView(iv);
-        final TextView info = new TextView(this);
-        info.setTextColor(0xFFE8EAED);
-        info.setTextSize(12);
-        info.setPadding(0, dp(10), 0, dp(10));
-        info.setText("加载中…");
-        inner.addView(info);
-        sv.addView(inner);
-        box.addView(sv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        LinearLayout btns = new LinearLayout(this);
-        btns.setOrientation(LinearLayout.HORIZONTAL);
-        btns.setPadding(dp(8), dp(4), dp(8), dp(10));
-        final TextView save = pillButton("保存图片", 0xFF2A2D31, 0xFFFFFFFF);
-        TextView close = pillButton("关闭", 0xFF2A2D31, 0xFFFFFFFF);
-        close.setOnClickListener(v -> dlg.dismiss());
-        btns.addView(save);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.setMargins(dp(8), 0, 0, 0);
-        btns.addView(close, blp);
-        box.addView(btns);
-        dlg.setContentView(box);
-        dlg.show();
-        if (dlg.getWindow() != null) {
-            dlg.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT);
-            dlg.getWindow().setBackgroundDrawable(rounded(0xFF000000, 0));
-        }
-        RequestScope request = new RequestScope();
-        dlg.setOnDismissListener(d -> request.cancel());
-        media.execute(() -> {
-            Fetch f = fetchFirst(cands, request);
-            if (f.data == null) {
-                final String err = String.valueOf(f.error);
-                ui.post(() -> info.setText("加载失败: " + cut(err, 300)));
-                return;
+    private void openViewer(java.util.List<JSONObject> group,int start) {
+        showMedia(new PhotoViewer(this,group.size(),start,new PhotoViewer.Loader() {
+            public void preview(int index,ImageView thumb) {
+                loadImage(thumbCands(group.get(index)),thumb);
             }
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(f.data, 0, f.data.length, o);
-            final int origW = o.outWidth;
-            final int origH = o.outHeight;
-            
-            int screenW = getResources().getDisplayMetrics().widthPixels;
-            int sample = Policy.sample(origW, origH, screenW * 2);
-            o.inJustDecodeBounds = false;
-            o.inSampleSize = sample;
-            final Bitmap bmp = BitmapFactory.decodeByteArray(f.data, 0, f.data.length, o);
-            final String infoText = describeImage(f, origW, origH);
-            final byte[] data = f.data;
-            final String mime0 = f.contentType;
-            ui.post(() -> {
-                if (!dlg.isShowing() || isDestroyed()) return;
-                if (bmp != null) iv.setImageBitmap(bmp);
-                info.setText(infoText);
-                save.setOnClickListener(v -> {
-                    String mime = mime0 == null ? "" : mime0;
-                    if (mime.contains(";")) mime = mime.substring(0, mime.indexOf(';')).trim();
-                    if (!mime.startsWith("image/")) mime = "image/jpeg";
-                    String ext = mime.substring(mime.indexOf('/') + 1);
-                    if (ext.equals("jpeg")) ext = "jpg";
-                    saveImageBytes(data, mime, ext, save);
+            public void load(int index,RequestScope scope,java.util.function.Consumer<PhotoViewer.Photo> result) {
+                java.util.List<String> urls=viewerCands(group.get(index));
+                int width=getResources().getDisplayMetrics().widthPixels;
+                io.execute(() -> {
+                    try {
+                        Fetch f=fetchFirst(urls,scope);
+                        if (f.data==null) throw new java.io.IOException();
+                        android.graphics.ImageDecoder.Source src=android.graphics.ImageDecoder.createSource(
+                                java.nio.ByteBuffer.wrap(f.data));
+                        int[] dims=new int[2];
+                        Bitmap bmp=android.graphics.ImageDecoder.decodeBitmap(src,(decoder,info,source) -> {
+                            dims[0]=info.getSize().getWidth();
+                            dims[1]=info.getSize().getHeight();
+                            decoder.setTargetSampleSize(Policy.sample(dims[0],dims[1],width*2));
+                        });
+                        String info=describeImage(f,dims[0],dims[1]).trim();
+                        String mime=f.contentType.split(";")[0].trim();
+                        String ext=android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime);
+                        ui.post(() -> result.accept(new PhotoViewer.Photo(bmp,info,
+                                btn -> saveImageBytes(f.data,mime,ext==null?"jpg":ext,btn))));
+                    } catch (Exception bad) { ui.post(() -> result.accept(null)); }
                 });
-            });
-        });
+            }
+        }));
     }
 
     private String describeImage(Fetch f, int w, int h) {
@@ -1353,7 +1325,7 @@ public class MainActivity extends Activity {
                         latLng[0], latLng[1])).append('\n');
             }
         } catch (Exception t) {
-            sb.append("EXIF: 无（").append(t.getClass().getSimpleName()).append("）\n");
+            sb.append("没有可显示的拍摄信息");
         }
         return sb.toString();
     }
@@ -1382,61 +1354,59 @@ public class MainActivity extends Activity {
                     .compile("/videos/([A-Za-z0-9-]+)").matcher(s);
             if (mt.find()) return mt.group(1);
         }
-        String id = m.optString("id", "");
+        String id = m.optString("videoId", m.optString("id", ""));
         if (id.matches("[A-Za-z0-9-]{8,}")) return id;
         return "";
     }
 
     private void addVideoItem(JSONObject m, LinearLayout box) {
-        final String vid = videoIdOf(m);
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView poster = new ImageView(this);
-        poster.setLayoutParams(new LinearLayout.LayoutParams(0, dp(110), 1f));
+        String vid=videoIdOf(m);
+        FrameLayout tile=new FrameLayout(this);
+        tile.setBackground(rounded(0xff20252e,14));
+        tile.setClipToOutline(true);
+        tile.setContentDescription("播放视频");
+        ImageView poster=new ImageView(this);
         poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        poster.setBackground(rounded(0xFFEEF1F7, 12));
-        poster.setClipToOutline(true);
-        row.addView(poster);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(12), 0, 0, 0);
-        if (vid.isEmpty()) {
-            TextView tv = new TextView(this);
-            tv.setTextSize(11);
-            tv.setTextColor(TEXT2);
-            tv.setText("视频: 未找到 videoId\n" + cut(String.valueOf(m), 200));
-            col.addView(tv);
-        } else {
-            TextView save = pillButton("保存视频", PRIMARY_SOFT, PRIMARY);
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            slp.setMargins(0, dp(8), 0, 0);
-            save.setOnClickListener(v -> saveVideo(vid, save));
-            col.addView(save, slp);
+        tile.addView(poster,new FrameLayout.LayoutParams(-1,-1));
+        java.util.ArrayList<String> covers=new java.util.ArrayList<>();
+        String thumb=absUrl(m.optString("thumbnail",""));
+        if (!thumb.isEmpty()) covers.add(thumb);
+        if (!vid.isEmpty()) {
+            String path="https://megapx.dcard.tw/v1/videos/"+vid+"/thumbnails/";
+            covers.add(path+"360.webp");
+            covers.add(path+"720.jpeg");
         }
-        row.addView(col);
-        box.addView(row);
-        java.util.ArrayList<String> pc = new java.util.ArrayList<>();
-        String thumb = absUrl(m.optString("thumbnail", ""));
-        if (!thumb.isEmpty()) pc.add(thumb);
-        String norm = absUrl(m.optString("normalizedUrl", ""));
-        if (!norm.isEmpty()) {
-            String base = norm.endsWith("/") ? norm.substring(0, norm.length() - 1) : norm;
-            pc.add(base + "/thumbnails/360.webp");
-            pc.add(base + "/thumbnails/720.jpeg");
-            pc.add(base + "/thumbnails/180.webp");
-        }
-        String orig = absUrl(m.optString("url", ""));
-        if (!orig.isEmpty()) pc.add(orig);
-        if (!pc.isEmpty()) {
-            TextView perr = new TextView(this);
-            perr.setVisibility(View.GONE);
-            loadImage(pc, poster, perr, "");
+        loadImage(covers,poster);
+        View shade=new View(this);
+        shade.setBackgroundColor(0x38000000);
+        tile.addView(shade,new FrameLayout.LayoutParams(-1,-1));
+        ImageView play=new ImageView(this);
+        play.setBackground(rounded(0xdc151820,32));
+        play.setImageResource(R.drawable.ic_play);
+        play.setPadding(dp(13),dp(13),dp(13),dp(13));
+        tile.addView(play,new FrameLayout.LayoutParams(dp(56),dp(56),Gravity.CENTER));
+        tile.setOnClickListener(v -> {
+            Session owner=session;
+            showMedia(new VideoViewer(this,io,scope -> {
+                VideoSources sources=new VideoSources();
+                sources.add(m,false);
+                if (!vid.isEmpty() && sources.list().isEmpty()) {
+                    sources.add(fetchVideoJson(vid,owner,scope),true);
+                }
+                return sources.list();
+            }));
+        });
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(202));
+        lp.setMargins(0,dp(12),0,dp(6));
+        box.addView(tile,lp);
+        if (!vid.isEmpty()) {
+            TextView save=pillButton("保存视频",PRIMARY_SOFT,PRIMARY);
+            save.setOnClickListener(v -> saveVideo(vid,save));
+            box.addView(save,new LinearLayout.LayoutParams(-2,-2));
         }
     }
 
-    private JSONObject fetchVideoJson(String vid, Session owner) throws Exception {
+    private JSONObject fetchVideoJson(String vid, Session owner, RequestScope scope) throws Exception {
         String url = "https://megapx.dcard.tw/v1/videos/" + vid;
         String tok = owner.access();
         String lastErr = "";
@@ -1446,10 +1416,10 @@ public class MainActivity extends Activity {
                     .header("User-Agent", UA)
                     .header("Accept", "application/json");
             if (attempt == 0 && !tok.isEmpty()) rb.header("Authorization", "Bearer " + tok);
-            try (Response r = owner.client.newCall(rb.build()).execute()) {
+            try (Response r = scope.track(owner.client.newCall(rb.build())).execute()) {
                 String body = r.body() == null ? "" : r.body().string();
                 if (r.code() == 200) return new JSONObject(body);
-                lastErr = "HTTP " + r.code() + ": " + cut(body, 200);
+                lastErr = "HTTP " + r.code();
                 if (r.code() != 401 && r.code() != 403) break;
             }
         }
@@ -1470,7 +1440,7 @@ public class MainActivity extends Activity {
         media.execute(() -> {
             String msg;
             try {
-                String url = fetchVideoJson(vid, owner).optString("url", "");
+                String url = fetchVideoJson(vid, owner, new RequestScope()).optString("url", "");
                 if (!url.startsWith("https://")) throw new java.io.IOException("没有可用的视频直链");
                 okhttp3.Call call = client.newCall(new Request.Builder().url(url).header("User-Agent",UA).build());
                 active.set(call);
@@ -1529,10 +1499,10 @@ public class MainActivity extends Activity {
         final Dialog dlg = new Dialog(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(rounded(SURFACE, 14));
+        box.setBackground(rounded(SURFACE, 22));
         box.setPadding(dp(16), dp(14), dp(16), dp(12));
         TextView tip = new TextView(this);
-        tip.setText("长按下方文本可选择复制，或点「复制全文」");
+        tip.setText("长按选择要复制的文字");
         tip.setTextSize(12);
         tip.setTextColor(TEXT2);
         box.addView(tip);
@@ -1546,7 +1516,7 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.addView(tv);
         box.addView(sv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
         TextView all = pillButton("复制全文", PRIMARY, 0xFFFFFFFF);
@@ -1556,7 +1526,7 @@ public class MainActivity extends Activity {
         });
         TextView close = pillButton("关闭", PRIMARY_SOFT, PRIMARY);
         close.setOnClickListener(v -> dlg.dismiss());
-        btns.addView(all);
+        btns.addView(all,new LinearLayout.LayoutParams(0,-2,1f));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         clp.setMargins(dp(8), 0, 0, 0);
@@ -1565,8 +1535,9 @@ public class MainActivity extends Activity {
         dlg.setContentView(box);
         dlg.show();
         if (dlg.getWindow() != null) {
-            int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.9f);
-            dlg.getWindow().setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+            int w = Math.min(dp(520),(int)(getResources().getDisplayMetrics().widthPixels*.90f));
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+            dlg.getWindow().setLayout(w,Math.min(dp(480),(int)(getResources().getDisplayMetrics().heightPixels*.75f)));
         }
     }
 
@@ -1656,7 +1627,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) { return "保存失败，请检查存储空间"; }
     }
 
-    private void loadImage(java.util.List<String> urls, ImageView iv, TextView err, String dbg) {
+    private void loadImage(java.util.List<String> urls, ImageView iv) {
         RequestBuilder<Drawable> chain = null;
         int width = iv.getAdjustViewBounds() ? 1080 : 420;
         for (int i = urls.size()-1; i>=0; i--) {
@@ -1665,11 +1636,14 @@ public class MainActivity extends Activity {
             var model = new com.bumptech.glide.load.model.GlideUrl(url,
                     new com.bumptech.glide.load.model.LazyHeaders.Builder().setHeader("User-Agent",UA).build());
             RequestBuilder<Drawable> request = Glide.with(this).load(model)
-                    .override(width, width*2).fitCenter().dontAnimate();
+                    .override(width, width*2).dontAnimate();
+            if (iv.getScaleType()==ImageView.ScaleType.CENTER_CROP) request.override(width,width).centerCrop();
+            else request.fitCenter();
             if (chain != null) request.error(chain);
             chain = request;
         }
         if (chain != null) chain.into(iv);
+        if (iv.getParent() instanceof FrameLayout && iv.getScaleType()==ImageView.ScaleType.FIT_CENTER) return;
         iv.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             public void onViewAttachedToWindow(View v) {}
             public void onViewDetachedFromWindow(View v) {
@@ -1684,16 +1658,16 @@ public class MainActivity extends Activity {
         h.setOrientation(LinearLayout.HORIZONTAL);
         h.setGravity(Gravity.CENTER_VERTICAL);
         h.setBackgroundColor(SURFACE);
-        h.setPadding(dp(10), dp(10), dp(16), dp(10));
+        h.setMinimumHeight(dp(56));
+        h.setPadding(dp(showBack?4:16),dp(4),dp(16),dp(4));
         if (showBack) {
-            TextView back = new TextView(this);
-            back.setText("‹");
-            back.setTextSize(26);
-            back.setTextColor(TEXT);
-            back.setGravity(Gravity.CENTER);
-            back.setPadding(dp(10), 0, dp(6), dp(2));
+            ImageView back=new ImageView(this);
+            back.setImageResource(R.drawable.ic_back);
+            back.setScaleType(ImageView.ScaleType.CENTER);
+            back.setContentDescription("返回");
+            back.setBackground(press(0,24));
             back.setOnClickListener(v -> goBack());
-            h.addView(back);
+            h.addView(back,new LinearLayout.LayoutParams(dp(48),dp(48)));
         }
         TextView t = new TextView(this);
         t.setText(title);
