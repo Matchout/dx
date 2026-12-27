@@ -1,0 +1,28 @@
+{
+  "first": {
+    "widgets": [
+      null, 4, {},
+      {"pinnedPosts":[{"id":17,"title":"置顶"}, null, {"id":18,"excerpt":"摘要"}, {"id":17,"title":"重复"}]},
+      {"post":{"id":17,"title":"普通列表里的重复项"}},
+      {"ad":{"id":999,"title":"广告"}},
+      {"other":{"name":"not a post"},"featured":{"id":"19","createdAt":"2026-12-27"}},
+      {"collection":[false, {"id":20,"title":"作者的帖子"}, {"id":21}, {"id":0,"title":"错误 ID"}, {"id":"bad","excerpt":"无效"}]},
+      {"post":null}, {"post":{"id":22,"title":null}}
+    ],
+    "nextKey":"a+/= &?"
+  },
+  "second":{
+    "widgets":[{"pinnedPosts":[{"id":18,"title":"已显示"}]},{"post":{"id":23,"title":"新帖"}}],
+    "pageKey":"a+/= &?", "nextKey":"B"
+  },
+  "cycle":{"widgets":[{"post":{"id":24,"title":"循环前最后一条"}}],"nextKey":"a+/= &?"},
+  "duplicate":{"widgets":[{"post":{"id":18,"title":"重复"}}],"nextKey":"unseen"},
+  "same":{"widgets":[{"post":{"id":31,"title":"结束"}}],"nextKey":"a+/= &?"},
+  "echo":{"widgets":[{"post":{"id":31,"title":"结束"}}],"nextKey":"same","pageKey":"same"},
+  "nullKey":{"widgets":[{"post":{"id":32,"excerpt":"一条"}}],"nextKey":null},
+  "emptyKey":{"widgets":[{"post":{"id":33,"title":"一条"}}],"nextKey":""},
+  "missingKey":{"widgets":[{"post":{"id":34,"createdAt":"now"}}]},
+  "empty":{"widgets":[],"nextKey":"ignored"},
+  "missing":{},
+  "wrong":{"widgets":"invalid","nextKey":false}
+}

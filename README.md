@@ -2,6 +2,14 @@
 
 个人使用的非官方 Android 阅读客户端。支持订阅看板、热门和最新、搜索、正文与留言、媒体浏览和保存。包名为 `com.dcard.lite`，最低 Android 10，编译与目标 API 均为 37。仅在有权访问、保存的内容上使用。
 
+## 查看发帖人主页
+
+在文章标题下方点击「作者：昵称」即可查看该身份发布的帖子。昵称为空时显示「查看作者主页」，匿名或没有 personaUid 的文章不显示入口。主页使用文章提供的昵称，不额外请求个人资料。
+
+置顶帖和普通帖按接口顺序显示，同一帖子只显示一次。滑到底部自动翻页，也可点列表末行加载、重试或继续被打断的翻页。右下角刷新会重新获取第一页。点帖子进入详情，长按复制。开启「返回不重载」时，逐层返回会复用原页面和阅读位置；离开时尚未加载完的留言可点刷新补齐。
+
+通过现有 Session 请求 `v2/personae/{personaUid}/posts`，NSFW 参数默认 true。离线测试样例位于 [author-pages.json](app/src/test/resources/author-pages.json)。
+
 ## 首次安装与更新
 
 1. 打开 [Actions Secrets](https://github.com/Matchout/dx/settings/secrets/actions)，新增仓库密钥 `SIGNING_KEY`。使用密码管理器生成至少 32 个独立随机字符，不要加引号、前后空格或换行。单独备份，避免与其他应用共用。

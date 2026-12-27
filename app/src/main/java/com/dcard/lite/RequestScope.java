@@ -20,17 +20,26 @@ final class RequestScope {
         active = null;
     }
 
+    synchronized boolean cancelled() { return cancelled; }
+
     private View attached;
+    private Runnable onDetach;
     private final View.OnAttachStateChangeListener listener = new View.OnAttachStateChangeListener() {
         public void onViewAttachedToWindow(View v) {}
         public void onViewDetachedFromWindow(View v) {
             cancel();
+            if (onDetach != null) onDetach.run();
             finish();
         }
     };
 
     // Both methods are called from the UI thread.
     void untilDetached(View view) {
+        untilDetached(view, null);
+    }
+
+    void untilDetached(View view, Runnable onDetach) {
+        this.onDetach = onDetach;
         attached = view;
         view.addOnAttachStateChangeListener(listener);
     }
@@ -38,5 +47,6 @@ final class RequestScope {
     void finish() {
         if (attached != null) attached.removeOnAttachStateChangeListener(listener);
         attached = null;
+        onDetach = null;
     }
 }

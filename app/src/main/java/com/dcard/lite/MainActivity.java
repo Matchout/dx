@@ -969,7 +969,14 @@ public class MainActivity extends Activity {
         reset.run();
     }
 
+    private boolean retainingDetail;
+
     private void openPost(long id, Runnable reload) {
+        rememberPage(reload);
+        showDetail(id);
+    }
+
+    private void rememberPage(Runnable reload) {
         if (prefs.getBoolean("back_no_reload", true)) {
             View previous = content.getChildAt(0);
             nav.push(() -> {
@@ -977,7 +984,52 @@ public class MainActivity extends Activity {
                 content.addView(previous);
             });
         } else nav.push(reload);
-        showDetail(id);
+    }
+
+    private void openAuthor(long postId, String uid, String nickname) {
+        rememberPage(() -> showDetail(postId));
+        retainingDetail = prefs.getBoolean("back_no_reload", true);
+        try { showAuthor(uid, nickname); }
+        finally { retainingDetail = false; }
+    }
+
+    private void showAuthor(String uid, String nickname) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
+        root.addView(makeHeader(nickname.isEmpty() ? "作者主页" : "作者主页 · " + nickname, true));
+        root.addView(divider());
+        AuthorPosts author = new AuthorPosts(uid, prefs.getBoolean("nsfw", true));
+        Feed feed = new Feed(this, root, null, author, session,
+                id -> openPost(id, () -> showAuthor(uid, nickname)));
+        content.removeAllViews();
+        content.addView(root);
+        feed.reset("", false);
+    }
+
+    private void addAuthor(LinearLayout card, JSONObject post, long postId) {
+        String uid = AuthorPosts.uid(post);
+        if (uid.isEmpty()) return;
+        String nickname = AuthorPosts.nickname(post);
+        TextView link = new TextView(this);
+        link.setText(nickname.isEmpty() ? "查看作者主页" : "作者：" + nickname);
+        link.setSingleLine(true);
+        link.setEllipsize(TextUtils.TruncateAt.END);
+        link.setTextSize(14);
+        link.setTextColor(PRIMARY);
+        link.setGravity(Gravity.CENTER_VERTICAL);
+        link.setMinHeight(dp(48));
+        link.setPadding(dp(12), 0, dp(10), 0);
+        link.setBackground(press(PRIMARY_SOFT, 14));
+        link.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_author_arrow, 0);
+        link.setCompoundDrawablePadding(dp(8));
+        link.setContentDescription(nickname.isEmpty() ? "查看作者主页" : "查看作者主页，" + nickname);
+        link.setOnClickListener(v -> {
+            if (v.isAttachedToWindow()) openAuthor(postId, uid, nickname);
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(12);
+        card.addView(link, lp);
     }
 
     private void showDetail(final long id) {
@@ -1007,20 +1059,26 @@ public class MainActivity extends Activity {
         if (!refreshing) loading.setText("加载中…");
         Session owner = session;
         RequestScope scope = new RequestScope();
-        scope.untilDetached(sv);
+        scope.untilDetached(sv, () -> {
+            actions.loading(false);
+            if (!refreshing && sv.getChildAt(0) instanceof LinearLayout wrap) {
+                ((TextView)wrap.getChildAt(1)).setText("留言加载已暂停，点右下角刷新");
+            }
+        });
         io.execute(() -> {
             try {
                 JSONObject post = new JSONObject(owner.get("v2/posts/" + id, scope));
                 if (!refreshing) ui.post(() -> {
-                    if (!isDestroyed() && sv.isAttachedToWindow())
-                        renderArticle(sv, post);
+                    if (!scope.cancelled() && owner == session && !isDestroyed() && sv.isAttachedToWindow())
+                        renderArticle(sv, post, id);
                 });
+                if (scope.cancelled()) return;
                 JSONArray comments = new JSONArray(owner.get("v2/posts/" + id + "/comments", scope));
                 ui.post(() -> {
                     scope.finish();
-                    if (isDestroyed() || !sv.isAttachedToWindow()) return;
+                    if (scope.cancelled() || owner != session || isDestroyed() || !sv.isAttachedToWindow()) return;
                     int y = sv.getScrollY();
-                    if (refreshing) renderArticle(sv, post);
+                    if (refreshing) renderArticle(sv, post, id);
                     LinearLayout wrap = (LinearLayout)sv.getChildAt(0);
                     TextView header = (TextView)wrap.getChildAt(1);
                     header.setText("留言 " + comments.length());
@@ -1031,7 +1089,7 @@ public class MainActivity extends Activity {
             } catch (Exception error) {
                 ui.post(() -> {
                     scope.finish();
-                    if (isDestroyed() || !sv.isAttachedToWindow()) return;
+                    if (scope.cancelled() || owner != session || isDestroyed() || !sv.isAttachedToWindow()) return;
                     actions.loading(false);
                     if (refreshing) {
                         Toast.makeText(this,"刷新失败，已保留原内容",Toast.LENGTH_SHORT).show();
@@ -1046,7 +1104,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void renderArticle(ScrollView sv, JSONObject p) {
+    private void renderArticle(ScrollView sv, JSONObject p, long id) {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setPadding(0, dp(8), 0, dp(148));
@@ -1072,6 +1130,7 @@ public class MainActivity extends Activity {
         meta.setTextColor(TEXT2);
         meta.setPadding(0, dp(6), 0, 0);
         main.addView(meta);
+        addAuthor(main, p, id);
         String postContent = p.optString("content", "（无正文）");
         TextView body = new TextView(this);
         body.setText(postContent);
@@ -1659,9 +1718,19 @@ public class MainActivity extends Activity {
         if (chain != null) chain.into(iv);
         if (iv.getParent() instanceof FrameLayout && iv.getScaleType()==ImageView.ScaleType.FIT_CENTER) return;
         iv.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            public void onViewAttachedToWindow(View v) {}
+            boolean interrupted;
+            public void onViewAttachedToWindow(View v) {
+                if (!interrupted) return;
+                iv.removeOnAttachStateChangeListener(this);
+                loadImage(urls, iv);
+            }
             public void onViewDetachedFromWindow(View v) {
+                if (retainingDetail && iv.getDrawable() != null) return;
                 Glide.with(getApplicationContext()).clear(iv);
+                if (retainingDetail) {
+                    interrupted = true;
+                    return;
+                }
                 iv.removeOnAttachStateChangeListener(this);
             }
         });

@@ -13,6 +13,7 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
     private final RecyclerView view;
     private final ScrollActions actions;
     private final String alias;
+    private final AuthorPosts author;
     private String query, cursor = "", status = "加载更多";
     private boolean popular, busy, done, failed;
     private int generation;
@@ -21,6 +22,12 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
     private final Session session;
 
     Feed(MainActivity host, LinearLayout root, String alias, Session session, Consumer<Long> open) {
+        this(host, root, alias, null, session, open);
+    }
+
+    Feed(MainActivity host, LinearLayout root, String alias, AuthorPosts author,
+         Session session, Consumer<Long> open) {
+        this.author = author;
         this.host = host;
         this.alias = alias;
         this.session = session;
@@ -29,8 +36,22 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         view.setLayoutManager(new LinearLayoutManager(host));
         view.setAdapter(this);
         view.setItemAnimator(null);
-        actions = new ScrollActions(root, view, alias == null ? "刷新搜索结果" : "刷新看板");
+        actions = new ScrollActions(root, view, author != null ? "刷新作者帖子" : alias == null ? "刷新搜索结果" : "刷新看板");
         actions.onRefresh(() -> load(true));
+        view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {}
+            @Override public void onViewDetachedFromWindow(View v) {
+                generation++;
+                if (pending != null) pending.cancel();
+                pending = null;
+                if (!busy) return;
+                busy = false;
+                actions.loading(false);
+                failed = true;
+                status = done ? "没有更多了" : "加载已暂停，点此继续";
+                notifyItemChanged(posts.size());
+            }
+        });
     }
 
     void reset(String q, boolean hot) {
@@ -65,7 +86,7 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         final int ticket = generation;
         RequestScope scope = pending = new RequestScope();
         final String previous = refresh ? "" : cursor;
-        final String path = alias == null
+        final String path = author != null ? author.path(previous) : alias == null
                 ? "v2/search/all?country=TW&field=all&highlight=true&nsfw=true&platform=android&sort=relevance&since=0&query="
                     + MainActivity.enc(query) + (previous.isEmpty() ? "" : "&nextKey=" + MainActivity.enc(previous))
                 : "v2/forums/" + MainActivity.enc(alias) + "/posts?limit=20&popular=" + popular
@@ -73,38 +94,33 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         host.io.execute(() -> {
             try {
                 String json = session.get(path, scope);
-                ArrayList<JSONObject> page = new ArrayList<>();
-                JSONObject result = alias == null ? new JSONObject(json) : null;
-                JSONArray array = result == null ? new JSONArray(json) : result.optJSONArray("items");
-                if (array == null) throw new IllegalArgumentException();
-                for (int i=0; i<array.length(); i++) {
-                    JSONObject p = array.optJSONObject(i);
-                    if (result != null && p != null) {
-                        JSONObject hit = p.optJSONObject("searchPost");
-                        p = hit == null ? null : hit.optJSONObject("post");
-                    }
-                    if (p == null || p.optLong("id") <= 0) continue;
-                    JSONObject small = new JSONObject();
-                    for (String key : FIELDS) small.put(key, p.opt(key));
-                    page.add(small);
+                FeedPage result;
+                if (author == null) result = parseFeed(json);
+                else {
+                    result = AuthorPosts.parse(json);
+                    for (int i = 0; i < result.posts.size(); i++)
+                        result.posts.set(i, compact(result.posts.get(i)));
                 }
-                String next = result != null ? (result.isNull("nextKey") ? "" : result.optString("nextKey"))
-                        : array.length()<20 || page.isEmpty() ? "" : page.get(page.size()-1).getString("id");
                 host.runOnUiThread(() -> {
                     if (generation != ticket || host.isDestroyed()) return;
+                    pending = null;
                     busy = false;
                     actions.loading(false);
+                    if (author != null) author.accept(result, previous);
+                    ArrayList<JSONObject> page = result.posts;
+                    String next = result.next;
                     if (refresh) posts.clear();
                     int start = posts.size();
                     posts.addAll(page);
                     cursor = next;
                     done = cursor.isEmpty() || cursor.equals(previous);
-                    status = done ? (posts.isEmpty() ? "没有结果" : "没有更多了") : "加载更多";
+                    status = done ? (posts.isEmpty() ? (author == null ? "没有结果" : "暂无公开帖子，点此重试") : "没有更多了") : "加载更多";
                     publishPage(view, start, page.size());
                 });
             } catch (Exception e) {
                 host.runOnUiThread(() -> {
                     if (generation != ticket || host.isDestroyed()) return;
+                    pending = null;
                     busy = false;
                     actions.loading(false);
                     if (refresh && !posts.isEmpty()) {
@@ -120,6 +136,33 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
                 });
             }
         });
+    }
+
+    private static JSONObject compact(JSONObject p) throws JSONException {
+        JSONObject small = new JSONObject();
+        for (String key : FIELDS) small.put(key, p.opt(key));
+        return small;
+    }
+
+    private FeedPage parseFeed(String json) throws JSONException {
+        ArrayList<JSONObject> page = new ArrayList<>();
+        JSONObject result = alias == null ? new JSONObject(json) : null;
+        JSONArray array = result == null ? new JSONArray(json) : result.optJSONArray("items");
+        if (array == null) throw new IllegalArgumentException();
+        for (int i=0; i<array.length(); i++) {
+            JSONObject p = array.optJSONObject(i);
+            if (result != null && p != null) {
+                JSONObject hit = p.optJSONObject("searchPost");
+                p = hit == null ? null : hit.optJSONObject("post");
+            }
+            if (p == null || p.optLong("id") <= 0) continue;
+            page.add(compact(p));
+        }
+        String next = result != null ? (result.isNull("nextKey") ? "" : result.optString("nextKey"))
+                : array.length()<20 || page.isEmpty() ? "" : page.get(page.size()-1).getString("id");
+        FeedPage parsed = new FeedPage(next);
+        parsed.posts.addAll(page);
+        return parsed;
     }
 
     // The only row before the first response is the footer. Retaining that
@@ -159,7 +202,9 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
     @Override public void onBindViewHolder(Row r, int i) {
         if (i == posts.size()) {
             r.title.setText(status);
-            r.itemView.setOnClickListener(v -> load());
+            r.itemView.setOnClickListener(v -> {
+                if (!busy) load(author != null && done && posts.isEmpty());
+            });
             if (r.itemView.isAttachedToWindow()) scheduleNext(r);
             return;
         }
