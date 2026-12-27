@@ -225,6 +225,7 @@ jobs:
           import android.view.ViewGroup;
           import android.window.BackEvent;
           import android.window.OnBackInvokedCallback;
+          import android.window.OnBackAnimationCallback;
           import android.window.OnBackInvokedDispatcher;
           import android.webkit.CookieManager;
           import android.webkit.JavascriptInterface;
@@ -358,8 +359,8 @@ jobs:
                   }
                   boolean anim = prefs.getBoolean("predictive_back", true);
                   if (Build.VERSION.SDK_INT >= 34 && anim) {
-                      OnBackInvokedDispatcher.OnBackAnimationCallback acb =
-                              new OnBackInvokedDispatcher.OnBackAnimationCallback() {
+                      OnBackAnimationCallback acb =
+                              new OnBackAnimationCallback() {
                                   @Override
                                   public void onBackStarted(BackEvent e) {
                                   }
@@ -1316,7 +1317,7 @@ jobs:
                   final String copyAll = p.optString("title", "")
                           + (excerpt.isEmpty() ? "" : "\n" + excerpt);
                   card.setOnLongClickListener(v -> {
-                      copyText(copyAll);
+                      showCopyDialog(copyAll);
                       return true;
                   });
                   card.setOnClickListener(v -> openPost(id));
@@ -1388,7 +1389,7 @@ jobs:
                               title.setTypeface(Typeface.DEFAULT_BOLD);
                               title.setLineSpacing(dp(3), 1f);
                               title.setOnLongClickListener(v -> {
-                                  copyText(postTitle);
+                                  showCopyDialog(postTitle);
                                   return true;
                               });
                               main.addView(title);
@@ -1741,7 +1742,7 @@ jobs:
                       if (dt != null && !dt.isEmpty()) sb.append("拍摄时间: ").append(dt).append('\n');
                       String fn = ex.getAttribute(ExifInterface.TAG_F_NUMBER);
                       String et = ex.getAttribute(ExifInterface.TAG_EXPOSURE_TIME);
-                      String iso = ex.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY);
+                      String iso = ex.getAttribute("PhotographicSensitivity");
                       if ((fn != null && !fn.isEmpty()) || (et != null && !et.isEmpty())
                               || (iso != null && !iso.isEmpty())) {
                           sb.append("参数: ");
@@ -1754,8 +1755,8 @@ jobs:
                       if (fl != null && !fl.isEmpty()) sb.append("焦距: ").append(fl).append('\n');
                       String sw = ex.getAttribute(ExifInterface.TAG_SOFTWARE);
                       if (sw != null && !sw.isEmpty()) sb.append("软件: ").append(sw).append('\n');
-                      double[] latLng = ex.getLatLong();
-                      if (latLng != null) {
+                      float[] latLng = new float[2];
+                      if (ex.getLatLong(latLng)) {
                           sb.append("位置: ").append(String.format(Locale.US, "%.6f, %.6f",
                                   latLng[0], latLng[1])).append('\n');
                       }
@@ -1911,7 +1912,7 @@ jobs:
                   tv.setHighlightColor(0x331F6FEB);
                   if (copySource != null && !copySource.isEmpty()) {
                       tv.setOnLongClickListener(v -> {
-                          copyText(copySource);
+                          showCopyDialog(copySource);
                           return true;
                       });
                   }
@@ -1921,6 +1922,51 @@ jobs:
                   ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                   if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("dcard", s));
                   Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
+              }
+
+              private void showCopyDialog(final String text) {
+                  final Dialog dlg = new Dialog(this);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setBackground(rounded(SURFACE, 14));
+                  box.setPadding(dp(16), dp(14), dp(16), dp(12));
+                  TextView tip = new TextView(this);
+                  tip.setText("长按下方文本可选择复制，或点「复制全文」");
+                  tip.setTextSize(12);
+                  tip.setTextColor(TEXT2);
+                  box.addView(tip);
+                  final TextView tv = new TextView(this);
+                  tv.setText(text);
+                  tv.setTextSize(14);
+                  tv.setTextColor(TEXT);
+                  tv.setLineSpacing(dp(3), 1f);
+                  tv.setTextIsSelectable(true);
+                  tv.setPadding(0, dp(10), 0, dp(10));
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(tv);
+                  box.addView(sv, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
+                  LinearLayout btns = new LinearLayout(this);
+                  btns.setOrientation(LinearLayout.HORIZONTAL);
+                  TextView all = pillButton("复制全文", PRIMARY, 0xFFFFFFFF);
+                  all.setOnClickListener(v -> {
+                      copyText(text);
+                      dlg.dismiss();
+                  });
+                  TextView close = pillButton("关闭", PRIMARY_SOFT, PRIMARY);
+                  close.setOnClickListener(v -> dlg.dismiss());
+                  btns.addView(all);
+                  LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  clp.setMargins(dp(8), 0, 0, 0);
+                  btns.addView(close, clp);
+                  box.addView(btns);
+                  dlg.setContentView(box);
+                  dlg.show();
+                  if (dlg.getWindow() != null) {
+                      int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.9f);
+                      dlg.getWindow().setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  }
               }
 
               private static String absUrl(String u) {
