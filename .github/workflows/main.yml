@@ -83,7 +83,7 @@ jobs:
                   minSdk = 29
                   targetSdk = 35
                   versionCode = buildNumber
-                  versionName = "2.0.$buildNumber"
+                  versionName = "3.0.$buildNumber"
               }
               signingConfigs {
                   create("release") {
@@ -148,7 +148,9 @@ jobs:
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
+          import android.text.InputType;
           import android.widget.Button;
+          import android.widget.EditText;
           import android.widget.LinearLayout;
           import android.widget.ScrollView;
           import android.widget.TextView;
@@ -167,17 +169,19 @@ jobs:
                       + "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) "
                       + "Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36 Mobile";
 
-              private static final String[] URLS = {
-                      "https://www.dcard.tw/",
-                      "https://api.dcard.tw/v2/forums/funny",
-                      "https://api.dcard.tw/v2/forums/funny/posts?limit=3",
-                      "https://api.dcard.io/v2/forums/funny",
-                      "https://api.dcard.cc/v2/forums/funny"
+              private static final String DEFAULT_URL = "https://www.dcard.tw/v2/forums/funny";
+              private static final String[] BATCH = {
+                      "https://www.dcard.tw/v2/forums/funny",
+                      "https://www.dcard.tw/v2/forums/funny/posts?limit=3",
+                      "https://www.dcard.tw/v2/search/all?q=dcard",
+                      "https://www.dcard.tw/v2/posts/1"
               };
 
               private final Handler ui = new Handler(Looper.getMainLooper());
               private TextView out;
               private Button run;
+              private Button batch;
+              private EditText input;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -188,13 +192,23 @@ jobs:
                   root.setPadding(pad, pad, pad, pad);
 
                   TextView title = new TextView(this);
-                  title.setText("Dcard read-endpoint probe v2 (OkHttp 5.4.0)\nUA (no Approov-Token, no Bearer):\n" + UA);
+                  title.setText("Dcard probe v3 (OkHttp 5.4.0)\nUA (no Approov-Token, no Bearer):\n" + UA);
                   title.setTextSize(12);
                   root.addView(title);
 
+                  input = new EditText(this);
+                  input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+                  input.setText(DEFAULT_URL);
+                  input.setTextSize(12);
+                  root.addView(input);
+
                   run = new Button(this);
-                  run.setText("开始探测");
+                  run.setText("测试这个 URL");
                   root.addView(run);
+
+                  batch = new Button(this);
+                  batch.setText("批量预设");
+                  root.addView(batch);
 
                   Button copy = new Button(this);
                   copy.setText("复制结果");
@@ -210,34 +224,40 @@ jobs:
                   sv.addView(root);
                   setContentView(sv);
 
-                  run.setOnClickListener(v -> {
-                      run.setEnabled(false);
-                      out.setText("running...");
-                      new Thread(() -> {
-                          StringBuilder sb = new StringBuilder();
-                          OkHttpClient h2 = new OkHttpClient.Builder()
-                                  .connectTimeout(8, TimeUnit.SECONDS)
-                                  .readTimeout(8, TimeUnit.SECONDS)
-                                  .build();
-                          OkHttpClient h1 = h2.newBuilder()
-                                  .protocols(Collections.singletonList(Protocol.HTTP_1_1))
-                                  .build();
-                          for (String u : URLS) {
-                              sb.append(probe(h2, u, "default")).append("\n");
-                              sb.append(probe(h1, u, "h1only")).append("\n\n");
-                          }
-                          String text = sb.toString();
-                          ui.post(() -> {
-                              out.setText(text);
-                              run.setEnabled(true);
-                          });
-                      }).start();
-                  });
+                  run.setOnClickListener(v -> launch(new String[]{input.getText().toString().trim()}));
+                  batch.setOnClickListener(v -> launch(BATCH));
 
                   copy.setOnClickListener(v -> {
                       ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                       cm.setPrimaryClip(ClipData.newPlainText("dcard-probe", out.getText()));
                   });
+              }
+
+              private void launch(String[] urls) {
+                  run.setEnabled(false);
+                  batch.setEnabled(false);
+                  out.setText("running...");
+                  new Thread(() -> {
+                      StringBuilder sb = new StringBuilder();
+                      OkHttpClient h2 = new OkHttpClient.Builder()
+                              .connectTimeout(8, TimeUnit.SECONDS)
+                              .readTimeout(8, TimeUnit.SECONDS)
+                              .build();
+                      OkHttpClient h1 = h2.newBuilder()
+                              .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                              .build();
+                      for (String u : urls) {
+                          if (u == null || u.isEmpty()) continue;
+                          sb.append(probe(h2, u, "default")).append("\n");
+                          sb.append(probe(h1, u, "h1only")).append("\n\n");
+                      }
+                      String text = sb.toString();
+                      ui.post(() -> {
+                          out.setText(text);
+                          run.setEnabled(true);
+                          batch.setEnabled(true);
+                      });
+                  }).start();
               }
 
               private String probe(OkHttpClient client, String url, String tag) {
@@ -250,7 +270,7 @@ jobs:
                               .build();
                       try (Response resp = client.newCall(req).execute()) {
                           String body = resp.body() == null ? "" : resp.body().string();
-                          if (body.length() > 300) body = body.substring(0, 300);
+                          if (body.length() > 400) body = body.substring(0, 400);
                           body = body.replace("\n", " ");
                           return tag + " [" + resp.code() + "] proto=" + resp.protocol()
                                   + " " + url + "\n" + body;
