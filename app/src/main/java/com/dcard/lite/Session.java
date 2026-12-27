@@ -9,7 +9,6 @@ final class Session {
             + "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) "
             + "Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36 Mobile";
     static final String CLIENT_ID = "d3044064-d936-4fd9-ba91-86153a845d1f";
-    static final String BASIC = "Basic ZDMwNDQwNjQtZDkzNi00ZmQ5LWJhOTEtODYxNTNhODQ1ZDFmOnV4Z2lZRHRuS1pUU0hSVmJVbVhjd0pOTHhYQmdURCsxQkxjRktiUU5aYjg9";
     static final String BASE = "https://www.dcard.tw/";
     static final MediaType JSON_TYPE = MediaType.get("application/json; charset=utf-8");
     static final String SCOPES = "member forum post";
@@ -42,11 +41,14 @@ final class Session {
     private void obtain(JSONObject body, String retained) throws Exception {
         if (closed) throw new IOException("会话已结束");
         Request request = new Request.Builder().url(BASE + "v2/oauth2/token")
-                .header("Authorization", BASIC).header("User-Agent", UA)
-                .post(RequestBody.create(body.toString(), JSON_TYPE)).build();
+                .header("User-Agent", UA)
+                .post(RequestBody.create(body.put("client_id",CLIENT_ID).toString(), JSON_TYPE)).build();
         try (Response r = client.newCall(request).execute()) {
             if (!r.isSuccessful()) {
-                String reason = new JSONObjectSafe(r.body().string()).reason;
+                String reason = "";
+                try { reason = new JSONObject(r.body().string()).optString("error"); }
+                catch (org.json.JSONException ignored) {}
+                if (reason.equals("invalid_client")) throw new IOException("服务器未接受公开客户端");
                 if (r.code() == 401 || reason.equals("invalid_grant"))
                     throw new IOException("授权失效，请清除登录态后重新登录");
                 throw new IOException("授权失败 HTTP " + r.code());
@@ -63,14 +65,6 @@ final class Session {
                 vault.put(blob);
                 current = o;
             }
-        }
-    }
-
-    private static final class JSONObjectSafe {
-        String reason = "";
-        JSONObjectSafe(String s) {
-            try { reason = new JSONObject(s).optString("error"); }
-            catch (Exception ignored) { }
         }
     }
 
@@ -93,14 +87,14 @@ final class Session {
         }
     }
 
-    String get(String path) throws Exception {
+    String get(String path, RequestScope scope) throws Exception {
         JSONObject rejected = null;
         for (int attempt=0; attempt<2; attempt++) {
             JSONObject t = tokens(rejected);
             Request req = new Request.Builder().url(BASE + path).header("User-Agent",UA)
                     .header("Accept","application/json")
                     .header("Authorization","Bearer " + t.getString("access_token")).build();
-            try (Response r = client.newCall(req).execute()) {
+            try (Response r = scope.track(client.newCall(req)).execute()) {
                 if (r.code() == 200) return r.body().string();
                 if (r.code() != 401) throw new IOException("HTTP " + r.code());
                 rejected = t;

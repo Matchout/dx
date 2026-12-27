@@ -1,0 +1,45 @@
+# Dcard Lite
+
+个人使用的非官方 Android 阅读客户端。支持订阅看板、热门和最新、搜索、正文与留言、媒体浏览和保存。包名为 `com.dcard.lite`，最低 Android 10，编译与目标 API 均为 37。仅在有权访问、保存的内容上使用。
+
+## 首次安装与更新
+
+1. 打开 [Actions Secrets](https://github.com/Matchout/dx/settings/secrets/actions)，新增仓库密钥 `SIGNING_KEY`。使用密码管理器生成至少 32 个独立随机字符，不要加引号、前后空格或换行。单独备份，避免与其他应用共用。
+2. 在 [Build Dcard Lite](https://github.com/Matchout/dx/actions/workflows/main.yml) 选择 Run workflow，分支为 main。添加 Secret 本身不会触发构建。
+3. 成功后从页面底部 Artifacts 下载 DcardLite 压缩包，解压安装 APK。未配置密钥时只运行检查，无正式附件。密钥格式错误时签名会失败。
+4. 从 2.0.15 切换时，先确认可以重新登录，再卸载旧版，安装新版。卸载会清除应用内数据。日后保持同一密钥、包名及更高版本号，即可覆盖更新。
+
+每次有代码推送至 main 也会执行构建。版本名为 2.1.运行序号，版本号为 100 加运行序号。不要删除并重建工作流计数。发布前比对日志中的证书 SHA-256。APK 文件哈希随版本变化属于正常现象。
+
+## 版本回退
+
+[原始源码](https://github.com/Matchout/dx/tree/rollback/v2.0.15) · [原始 APK](https://github.com/Matchout/dx/releases/download/v2.0.15/DcardLite-v2.0.15.apk) · [构建 #15](https://github.com/Matchout/dx/actions/runs/52065660188)
+
+回退时卸载新版，再安装上述 Release 附件。保留分支供比对，重新构建旧工作流会生成不同的临时签名。旧版仍有原有登录和内存限制。
+
+- 原始 APK SHA-256 为 `4f251a16b654fa3e52cc4681fb07e08cbda504e471bcf9be56f6751d492800cc`
+- 原始证书 SHA-256 为 `e27cdb074d693d6b396890a4b2e215042f30f060d9faa53ef9bbb30ae1e3578e`
+
+## 维护入口
+
+| 文件 | 职责 |
+| --- | --- |
+| [MainActivity](app/src/main/java/com/dcard/lite/MainActivity.java) | 页面、返回栈、登录界面与媒体交互 |
+| [Session](app/src/main/java/com/dcard/lite/Session.java) | 授权、刷新及 API 请求 |
+| [Vault](app/src/main/java/com/dcard/lite/Vault.java) | 用 Android Keystore 保护本地会话 |
+| [Policy](app/src/main/java/com/dcard/lite/Policy.java) | 回调与图像采样规则 |
+| [Feed](app/src/main/java/com/dcard/lite/Feed.java) | 搜索及看板分页和 RecyclerView 复用 |
+| [RequestScope](app/src/main/java/com/dcard/lite/RequestScope.java) | 页面关闭和重新搜索时取消旧请求 |
+| [Gallery](app/src/main/java/com/dcard/lite/Gallery.java) | 保存到系统相册及失败清理 |
+| [构建流程](.github/workflows/main.yml) | 单元测试、R8、证书校验与产物上传 |
+| [签名脚本](ci/sign.py) | 从仓库密钥生成固定的应用签名身份 |
+
+本地使用 JDK 21、Gradle 9.5.0、Android SDK 37 和 Build Tools 37.0.0，运行 `gradle :app:testDebugUnitTest :app:assembleRelease`。本地生成未签名 Release。正式签名只在 Actions 的独立签名步骤执行。签名脚本的派生参数、证书字段和算法必须保持兼容。测试向量公开，仅限临时校验，禁止用作真实密钥。
+
+## 使用边界
+
+- 新版使用公开客户端身份和 PKCE，移除了旧版内置的 Basic 认证串。尚未验证 Dcard 是否接受此流程，若服务端要求原认证方式，登录会失败。登录要求受信任的 HTTPS 页面、完整回调和匹配的 state。第三方跳转及缺失参数的回调会被拦截。服务端兼容性需要真实账号验证。
+- 清除登录态会删除本地凭据、WebView Cookie 和站点存储，保留设置。不会撤销服务器上的其他登录，也不会删除已保存的媒体。
+- 图片预览由 Glide 加载。大图和 EXIF 查看按候选地址尝试，每份压缩图片上限 16 MiB，超出时可能使用较小版本。保存的图片可能包含位置等 EXIF 信息。
+- 视频仅支持 HTTPS 直链。保存中点击进度可取消。图片位于 Pictures/DcardLite，视频位于 Movies/DcardLite。后台保存依赖应用进程，未提供断点续传。
+- [变更记录与真机检查](CHANGELOG.md)

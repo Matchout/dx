@@ -86,6 +86,10 @@ jobs:
           trap 'rm -rf "$d"' EXIT
           "$RUNNER_TEMP/crypto/bin/python" ci/sign.py "$d"
           unset SIGNING_KEY
+          if [[ $(sha256sum "$d/cert.der" | cut -d' ' -f1) == 5bbe320f972518fbdba2f75f6b40992280627f58a5b4934abc10cc41c5b1aa6b ]]; then
+            echo "::error::The public test identity cannot be used for release."
+            exit 1
+          fi
           tool="$ANDROID_HOME/build-tools/37.0.0/apksigner"
           apk="DcardLite-2.1.$GITHUB_RUN_NUMBER.apk"
           "$tool" sign --key "$d/key.pk8" --cert "$d/cert.der" --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk

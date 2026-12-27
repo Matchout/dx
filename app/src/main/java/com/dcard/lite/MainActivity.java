@@ -52,7 +52,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
-import java.io.OutputStream;
 import java.util.Locale;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -66,10 +65,8 @@ import java.util.Deque;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
-import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
-import okhttp3.RequestBody;
 import okhttp3.Response;
 
 import static com.dcard.lite.Session.*;
@@ -142,8 +139,8 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onCreate(Bundle b) {
-        super.onCreate(b);
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
 
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         var bars = androidx.core.view.WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
@@ -462,7 +459,11 @@ public class MainActivity extends Activity {
                 });
             } catch (Exception error) {
                 ui.post(() -> {
-                    if (session == owner && !isDestroyed()) setLoginStatus("登录失败，请检查网络或重新登录");
+                    if (session == owner && !isDestroyed()) {
+                        String reason = error.getMessage();
+                        setLoginStatus(reason != null && (reason.startsWith("授权失败 HTTP") ||
+                                reason.equals("服务器未接受公开客户端")) ? reason : "登录失败，请检查网络或重新登录");
+                    }
                 });
             }
         });
@@ -493,14 +494,14 @@ public class MainActivity extends Activity {
             String url = "https://id.dcard.tw/native/authorize"
                     + "?client_id=" + enc(CLIENT_ID)
                     + "&code_challenge=" + enc(challenge)
+                    + "&code_challenge_method=S256"
                     + "&device_id=" + enc(deviceId)
                     + "&mode=login"
                     + "&platform=android"
                     + "&region=TW"
                     + "&scope=" + enc(SCOPES)
                     + "&state=" + enc(authState)
-                    + "&ui_locales=zh-TW"
-                    + "&appsflyer_id=probe";
+                    + "&ui_locales=zh-TW";
             setLoginStatus("请在下方登录");
             web.loadUrl(url);
         } catch (Exception t) {
@@ -528,6 +529,8 @@ public class MainActivity extends Activity {
     private void loadSubscribedForums(final LinearLayout wrap) {
         Session owner = session;
         int ticket = ++subsGeneration;
+        RequestScope scope = new RequestScope();
+        scope.untilDetached(wrap);
         io.execute(() -> {
             JSONArray arr = null;
             String err = null;
@@ -538,7 +541,7 @@ public class MainActivity extends Activity {
             };
             for (String p : paths) {
                 try {
-                    JSONArray a = new JSONArray(owner.get(p));
+                    JSONArray a = new JSONArray(owner.get(p, scope));
                     arr = a;
                     if (a.length() > 0) break;
                 } catch (Exception t) {
@@ -789,7 +792,6 @@ public class MainActivity extends Activity {
         bar.addView(go, glp);
         root.addView(bar);
 
-
         final String[] active = {query};
         Feed feed = new Feed(this, root, null, session, id -> openPost(id, () -> showSearch(active[0])));
         go.setOnClickListener(v -> {
@@ -829,7 +831,6 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tlp.setMargins(dp(14), dp(10), dp(14), dp(2));
         root.addView(tabBar, tlp);
-
 
         Feed feed = new Feed(this, root, alias, session,
                 id -> openPost(id, () -> showPosts(alias, name, popular[0])));
@@ -872,11 +873,12 @@ public class MainActivity extends Activity {
         content.removeAllViews();
         content.addView(root);
 
-
         Session owner = session;
+        RequestScope scope = new RequestScope();
+        scope.untilDetached(root);
         io.execute(() -> {
             try {
-                JSONObject p = new JSONObject(owner.get("v2/posts/" + id));
+                JSONObject p = new JSONObject(owner.get("v2/posts/" + id, scope));
                 ui.post(() -> {
                     if (isDestroyed() || !root.isAttachedToWindow()) return;
                     root.removeView(loading);
@@ -937,7 +939,7 @@ public class MainActivity extends Activity {
 
                     io.execute(() -> {
                         try {
-                            JSONArray comments = new JSONArray(owner.get("v2/posts/" + id + "/comments"));
+                            JSONArray comments = new JSONArray(owner.get("v2/posts/" + id + "/comments", scope));
                             ui.post(() -> {
                                 if (isDestroyed() || !root.isAttachedToWindow()) return;
                                 ch.setText("留言 " + comments.length());
@@ -953,7 +955,6 @@ public class MainActivity extends Activity {
             }
         });
     }
-
 
     private void renderComments(JSONArray comments, LinearLayout wrap) {
         for (int i = 0; i < comments.length(); i++) {
@@ -1208,8 +1209,10 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT);
             dlg.getWindow().setBackgroundDrawable(rounded(0xFF000000, 0));
         }
+        RequestScope request = new RequestScope();
+        dlg.setOnDismissListener(d -> request.cancel());
         media.execute(() -> {
-            Fetch f = fetchFirst(cands);
+            Fetch f = fetchFirst(cands, request);
             if (f.data == null) {
                 final String err = String.valueOf(f.error);
                 ui.post(() -> info.setText("加载失败: " + cut(err, 300)));
@@ -1387,7 +1390,6 @@ public class MainActivity extends Activity {
         throw new Exception(lastErr);
     }
 
-
     private void saveVideo(String vid, TextView btn) {
         Session owner = session;
         java.util.concurrent.atomic.AtomicBoolean stopped = new java.util.concurrent.atomic.AtomicBoolean();
@@ -1523,7 +1525,7 @@ public class MainActivity extends Activity {
         String error;
     }
 
-    private Fetch fetchFirst(java.util.List<String> urls) {
+    private Fetch fetchFirst(java.util.List<String> urls, RequestScope scope) {
         StringBuilder log = new StringBuilder();
         for (String url : urls) {
             try {
@@ -1531,7 +1533,7 @@ public class MainActivity extends Activity {
                         .url(url)
                         .header("User-Agent", UA)
                         .build();
-                try (Response r = client.newCall(req).execute()) {
+                try (Response r = scope.track(client.newCall(req)).execute()) {
                     int code = r.code();
                     String ct = r.header("Content-Type", "");
                     if (code != 200 || !ct.startsWith("image/")) continue;
@@ -1553,7 +1555,7 @@ public class MainActivity extends Activity {
             }
         }
         Fetch f = new Fetch();
-        f.error = log.toString();
+        f.error = log.length() == 0 ? "图片不可用或大于 16 MiB" : log.toString();
         return f;
     }
 
@@ -1561,7 +1563,7 @@ public class MainActivity extends Activity {
         btn.setEnabled(false);
         btn.setText("保存中...");
         media.execute(() -> {
-            Fetch f = fetchFirst(cands);
+            Fetch f = fetchFirst(cands, new RequestScope());
             String msg;
             if (f.data != null) {
                 String mime = f.contentType == null ? "" : f.contentType;
@@ -1581,7 +1583,6 @@ public class MainActivity extends Activity {
             });
         });
     }
-
 
     private String saveToGallery(byte[] data, String mime, String name) {
         try {

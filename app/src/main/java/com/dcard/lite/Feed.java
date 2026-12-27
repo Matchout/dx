@@ -15,6 +15,7 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
     private String query, cursor = "", status = "加载更多";
     private boolean popular, busy, done, failed;
     private int generation;
+    private RequestScope pending;
     private final Consumer<Long> open;
     private final Session session;
 
@@ -32,6 +33,7 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
 
     void reset(String q, boolean hot) {
         generation++;
+        if (pending != null) pending.cancel();
         posts.clear();
         query = q;
         cursor = "";
@@ -50,6 +52,7 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         status = "加载中…";
         notifyItemChanged(posts.size());
         final int ticket = generation;
+        RequestScope scope = pending = new RequestScope();
         final String previous = cursor;
         final String path = alias == null
                 ? "v2/search/all?country=TW&field=all&highlight=true&nsfw=true&platform=android&sort=relevance&since=0&query="
@@ -58,7 +61,7 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
                     + (cursor.isEmpty() ? "" : "&before=" + cursor);
         host.io.execute(() -> {
             try {
-                String json = session.get(path);
+                String json = session.get(path, scope);
                 ArrayList<JSONObject> page = new ArrayList<>();
                 JSONObject result = alias == null ? new JSONObject(json) : null;
                 JSONArray array = result == null ? new JSONArray(json) : result.optJSONArray("items");
