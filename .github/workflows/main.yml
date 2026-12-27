@@ -193,7 +193,6 @@ jobs:
           package com.dcard.lite;
 
           import android.app.Activity;
-          import android.app.Dialog;
           import android.content.ClipData;
           import android.content.ClipboardManager;
           import android.content.ContentValues;
@@ -230,11 +229,9 @@ jobs:
           import android.widget.FrameLayout;
           import android.widget.ImageView;
           import android.widget.LinearLayout;
-          import android.widget.MediaController;
           import android.widget.ScrollView;
           import android.widget.TextView;
           import android.widget.Toast;
-          import android.widget.VideoView;
 
           import org.json.JSONArray;
           import org.json.JSONObject;
@@ -301,6 +298,7 @@ jobs:
               private boolean exchanged;
               private String currentAlias = "";
               private String currentName = "";
+              private JSONArray subscribedCache;
 
               @Override
               protected void onCreate(Bundle b) {
@@ -309,6 +307,7 @@ jobs:
                   getWindow().setNavigationBarColor(BG);
                   getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
                   prefs = getSharedPreferences("dcard_lite", MODE_PRIVATE);
+                  cleanupVideoCache();
                   content = new FrameLayout(this);
                   content.setBackgroundColor(BG);
                   setContentView(content);
@@ -647,6 +646,101 @@ jobs:
 
               // ---------------- screens ----------------
 
+              private TextView chipForForum(final String alias, final String name) {
+                  TextView chip = new TextView(this);
+                  SpannableStringBuilder sb = new SpannableStringBuilder(name + "\n#" + alias);
+                  sb.setSpan(new RelativeSizeSpan(0.72f), name.length(), sb.length(),
+                          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                  sb.setSpan(new ForegroundColorSpan(TEXT2), name.length(), sb.length(),
+                          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                  chip.setText(sb);
+                  chip.setTextSize(15);
+                  chip.setTextColor(TEXT);
+                  chip.setGravity(Gravity.CENTER);
+                  chip.setPadding(dp(10), dp(12), dp(10), dp(12));
+                  chip.setBackground(roundedStroke(SURFACE, 14, LINE));
+                  chip.setOnClickListener(v -> openForum(alias, name));
+                  return chip;
+              }
+
+              private void cleanupVideoCache() {
+                  try {
+                      java.io.File dir = getCacheDir();
+                      java.io.File[] fs = dir.listFiles();
+                      if (fs == null) return;
+                      for (java.io.File f : fs) {
+                          String n = f.getName();
+                          if (n.startsWith("vid_") && n.endsWith(".mp4")) f.delete();
+                      }
+                  } catch (Throwable ignored) {
+                  }
+              }
+
+              private void loadSubscribedForums(final LinearLayout wrap) {
+                  new Thread(() -> {
+                      JSONArray arr = null;
+                      String err = null;
+                      String[] paths = {
+                              "v2/forums?subscribed=true&nsfw=true",
+                              "v2/forums?subscribed=true",
+                              "v2/forums?subscribed=true&country=TW&nsfw=true"
+                      };
+                      for (String p : paths) {
+                          try {
+                              JSONArray a = new JSONArray(apiGet(p));
+                              arr = a;
+                              if (a.length() > 0) break;
+                          } catch (Throwable t) {
+                              err = String.valueOf(t);
+                          }
+                      }
+                      final JSONArray out = arr;
+                      final String ferr = err;
+                      ui.post(() -> {
+                          if (out != null) subscribedCache = out;
+                          renderSubscribedForums(wrap, out, ferr);
+                      });
+                  }).start();
+              }
+
+              private void renderSubscribedForums(LinearLayout wrap, JSONArray arr, String err) {
+                  wrap.removeAllViews();
+                  if (arr == null) {
+                      TextView tv = new TextView(this);
+                      tv.setText("追踪看板加载失败: " + cut(String.valueOf(err), 140));
+                      tv.setTextSize(12);
+                      tv.setTextColor(TEXT2);
+                      tv.setPadding(dp(18), dp(6), dp(18), dp(6));
+                      wrap.addView(tv);
+                      return;
+                  }
+                  if (arr.length() == 0) {
+                      TextView tv = new TextView(this);
+                      tv.setText("暂无追踪的看板");
+                      tv.setTextSize(12);
+                      tv.setTextColor(TEXT2);
+                      tv.setPadding(dp(18), dp(6), dp(18), dp(6));
+                      wrap.addView(tv);
+                      return;
+                  }
+                  for (int i = 0; i < arr.length(); i += 2) {
+                      LinearLayout row = new LinearLayout(this);
+                      row.setOrientation(LinearLayout.HORIZONTAL);
+                      for (int j = i; j < Math.min(i + 2, arr.length()); j++) {
+                          JSONObject f = arr.optJSONObject(j);
+                          if (f == null) continue;
+                          String alias = f.optString("alias", "");
+                          if (alias.isEmpty()) continue;
+                          String name = f.optString("name", alias);
+                          LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                                  0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                          lp.setMargins(dp(6), dp(5), dp(6), dp(5));
+                          row.addView(chipForForum(alias, name), lp);
+                      }
+                      wrap.addView(row);
+                  }
+              }
+
               private void showMain() {
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
@@ -658,6 +752,32 @@ jobs:
                   LinearLayout wrap = new LinearLayout(this);
                   wrap.setOrientation(LinearLayout.VERTICAL);
                   wrap.setPadding(0, dp(6), 0, dp(20));
+
+                  LinearLayout searchCard = card();
+                  TextView sLabel = new TextView(this);
+                  sLabel.setText("搜索文章");
+                  sLabel.setTextSize(13);
+                  sLabel.setTextColor(TEXT2);
+                  searchCard.addView(sLabel);
+                  LinearLayout sRow = new LinearLayout(this);
+                  sRow.setOrientation(LinearLayout.HORIZONTAL);
+                  sRow.setGravity(Gravity.CENTER_VERTICAL);
+                  final EditText sInput = new EditText(this);
+                  sInput.setHint("输入关键字");
+                  sInput.setTextSize(15);
+                  sInput.setSingleLine(true);
+                  sInput.setBackground(null);
+                  sRow.addView(sInput, new LinearLayout.LayoutParams(
+                          0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  TextView sGo = pillButton("搜索", PRIMARY, 0xFFFFFFFF);
+                  sGo.setOnClickListener(v -> {
+                      String q = String.valueOf(sInput.getText()).trim();
+                      if (!q.isEmpty()) openSearch(q);
+                  });
+                  sRow.addView(sGo);
+                  searchCard.addView(sRow, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  addCard(wrap, searchCard);
 
                   LinearLayout aliasCard = card();
                   TextView label = new TextView(this);
@@ -685,6 +805,43 @@ jobs:
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                   addCard(wrap, aliasCard);
 
+                  final LinearLayout subWrap = new LinearLayout(this);
+                  subWrap.setOrientation(LinearLayout.VERTICAL);
+
+                  LinearLayout subHead = new LinearLayout(this);
+                  subHead.setOrientation(LinearLayout.HORIZONTAL);
+                  subHead.setGravity(Gravity.CENTER_VERTICAL);
+                  TextView subLabel = new TextView(this);
+                  subLabel.setText("我追踪的看板");
+                  subLabel.setTextSize(13);
+                  subLabel.setTextColor(TEXT2);
+                  subLabel.setTypeface(Typeface.DEFAULT_BOLD);
+                  subLabel.setPadding(dp(18), dp(16), 0, dp(4));
+                  subHead.addView(subLabel, new LinearLayout.LayoutParams(
+                          0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  TextView refresh = pillButton("刷新", PRIMARY_SOFT, PRIMARY);
+                  LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  rlp.setMargins(0, dp(12), dp(18), 0);
+                  refresh.setOnClickListener(v -> {
+                      subscribedCache = null;
+                      loadSubscribedForums(subWrap);
+                  });
+                  subHead.addView(refresh, rlp);
+                  wrap.addView(subHead);
+                  wrap.addView(subWrap);
+                  if (subscribedCache != null) {
+                      renderSubscribedForums(subWrap, subscribedCache, null);
+                  } else {
+                      TextView subLoading = new TextView(this);
+                      subLoading.setText("加载中…");
+                      subLoading.setTextSize(12);
+                      subLoading.setTextColor(TEXT2);
+                      subLoading.setPadding(dp(18), dp(6), 0, dp(6));
+                      subWrap.addView(subLoading);
+                      loadSubscribedForums(subWrap);
+                  }
+
                   TextView sec = new TextView(this);
                   sec.setText("热门看板");
                   sec.setTextSize(13);
@@ -699,23 +856,10 @@ jobs:
                       for (int j = i; j < Math.min(i + 2, FORUMS.length); j++) {
                           final String alias = FORUMS[j][0];
                           final String name = FORUMS[j][1];
-                          TextView chip = new TextView(this);
-                          SpannableStringBuilder sb = new SpannableStringBuilder(name + "\n#" + alias);
-                          sb.setSpan(new RelativeSizeSpan(0.72f), name.length(), sb.length(),
-                                  Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                          sb.setSpan(new ForegroundColorSpan(TEXT2), name.length(), sb.length(),
-                                  Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                          chip.setText(sb);
-                          chip.setTextSize(15);
-                          chip.setTextColor(TEXT);
-                          chip.setGravity(Gravity.CENTER);
-                          chip.setPadding(dp(10), dp(12), dp(10), dp(12));
-                          chip.setBackground(roundedStroke(SURFACE, 14, LINE));
-                          chip.setOnClickListener(v -> openForum(alias, name));
                           LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                                   0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
                           clp.setMargins(dp(6), dp(5), dp(6), dp(5));
-                          row2.addView(chip, clp);
+                          row2.addView(chipForForum(alias, name), clp);
                       }
                       wrap.addView(row2);
                   }
@@ -724,6 +868,7 @@ jobs:
                   logout.setBackground(roundedStroke(SURFACE, 20, LINE));
                   logout.setOnClickListener(v -> {
                       prefs.edit().clear().apply();
+                      subscribedCache = null;
                       showLogin();
                   });
                   LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
@@ -737,6 +882,145 @@ jobs:
 
                   content.removeAllViews();
                   content.addView(root);
+              }
+
+              private void openSearch(String q) {
+                  nav.push(this::showMain);
+                  showSearch(q);
+              }
+
+              private void showSearch(final String query) {
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(BG);
+                  root.addView(makeHeader("搜索", true));
+                  root.addView(divider());
+
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setOrientation(LinearLayout.HORIZONTAL);
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+                  bar.setPadding(dp(12), dp(8), dp(12), dp(8));
+                  final EditText input = new EditText(this);
+                  input.setTextSize(15);
+                  input.setSingleLine(true);
+                  input.setBackground(roundedStroke(SURFACE, 12, LINE));
+                  input.setPadding(dp(12), dp(8), dp(12), dp(8));
+                  input.setHint("输入关键字");
+                  input.setText(query);
+                  bar.addView(input, new LinearLayout.LayoutParams(
+                          0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  TextView go = pillButton("搜索", PRIMARY, 0xFFFFFFFF);
+                  LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  glp.setMargins(dp(8), 0, 0, 0);
+                  bar.addView(go, glp);
+                  root.addView(bar);
+
+                  final ScrollView sv = new ScrollView(this);
+                  final LinearLayout list = new LinearLayout(this);
+                  list.setOrientation(LinearLayout.VERTICAL);
+                  list.setPadding(0, dp(4), 0, dp(16));
+                  final TextView more = new TextView(this);
+                  more.setText("搜索中…");
+                  more.setTextSize(12);
+                  more.setTextColor(PRIMARY);
+                  more.setGravity(Gravity.CENTER);
+                  more.setPadding(dp(12), dp(14), dp(12), dp(24));
+                  list.addView(more);
+                  sv.addView(list);
+                  root.addView(sv, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  final String[] nextKey = {""};
+                  final boolean[] busy = {false};
+                  final boolean[] done = {false};
+                  final int[] gen = {0};
+
+                  Runnable[] reload = new Runnable[1];
+                  reload[0] = () -> {
+                      String q = String.valueOf(input.getText()).trim();
+                      if (q.isEmpty()) return;
+                      gen[0]++;
+                      busy[0] = false;
+                      done[0] = false;
+                      nextKey[0] = "";
+                      list.removeAllViews();
+                      list.addView(more);
+                      loadSearch(q, list, more, nextKey, busy, done, gen);
+                  };
+                  go.setOnClickListener(v -> reload[0].run());
+                  more.setOnClickListener(v -> {
+                      String q = String.valueOf(input.getText()).trim();
+                      if (!q.isEmpty()) loadSearch(q, list, more, nextKey, busy, done, gen);
+                  });
+                  sv.setOnScrollChangeListener((v, scrollX, scrollY, oldX, oldY) -> {
+                      ScrollView s = (ScrollView) v;
+                      if (s.getChildCount() > 0
+                              && scrollY + s.getHeight() >= s.getChildAt(0).getHeight() - 300) {
+                          String q = String.valueOf(input.getText()).trim();
+                          if (!q.isEmpty()) loadSearch(q, list, more, nextKey, busy, done, gen);
+                      }
+                  });
+
+                  content.removeAllViews();
+                  content.addView(root);
+
+                  if (!query.isEmpty()) loadSearch(query, list, more, nextKey, busy, done, gen);
+              }
+
+              private void loadSearch(final String query, final LinearLayout list, final TextView more,
+                                      final String[] nextKey, final boolean[] busy,
+                                      final boolean[] done, final int[] gen) {
+                  if (busy[0] || done[0]) return;
+                  busy[0] = true;
+                  more.setText("搜索中…");
+                  final int myGen = gen[0];
+                  new Thread(() -> {
+                      try {
+                          String path = "v2/search/all?country=TW&field=all&highlight=true&nsfw=true"
+                                  + "&platform=android&sort=relevance&since=0&query=" + enc(query)
+                                  + (nextKey[0].isEmpty() ? "" : "&nextKey=" + enc(nextKey[0]));
+                          JSONObject resp = new JSONObject(apiGet(path));
+                          final JSONArray items = resp.optJSONArray("items");
+                          final String nk = resp.optString("nextKey", "");
+                          ui.post(() -> {
+                              if (myGen != gen[0]) return;
+                              int added = 0;
+                              if (items != null) {
+                                  for (int i = 0; i < items.length(); i++) {
+                                      JSONObject it = items.optJSONObject(i);
+                                      if (it == null) continue;
+                                      JSONObject sp = it.optJSONObject("searchPost");
+                                      if (sp == null) continue;
+                                      JSONObject post = sp.optJSONObject("post");
+                                      if (post == null) continue;
+                                      long id = post.optLong("id", 0);
+                                      int idx = Math.max(0, list.getChildCount() - 1);
+                                      list.addView(postRow(post, id), idx);
+                                      added++;
+                                  }
+                              }
+                              nextKey[0] = nk;
+                              if (nk.isEmpty() || added == 0) {
+                                  done[0] = true;
+                                  more.setText(added == 0 && list.getChildCount() <= 1
+                                          ? "没有搜索结果" : "没有更多了");
+                                  more.setEnabled(false);
+                              } else {
+                                  more.setText("加载更多");
+                                  more.setEnabled(true);
+                              }
+                              busy[0] = false;
+                          });
+                      } catch (Throwable t) {
+                          ui.post(() -> {
+                              if (myGen != gen[0]) return;
+                              busy[0] = false;
+                              more.setText("搜索失败，点此重试: " + cut(String.valueOf(t), 80));
+                              more.setEnabled(true);
+                          });
+                      }
+                  }).start();
               }
 
               private void openForum(String alias, String name) {
@@ -904,8 +1188,10 @@ jobs:
                       card.addView(e);
                   }
 
+                  String forumName = p.optString("forumName", "");
                   TextView m = new TextView(this);
-                  m.setText("♥ " + p.optInt("likeCount", 0)
+                  m.setText((forumName.isEmpty() ? "" : forumName + " · ")
+                          + "♥ " + p.optInt("likeCount", 0)
                           + "   💬 " + p.optInt("commentCount", 0)
                           + "   " + fmtTime(p.optString("createdAt", "")));
                   m.setTextSize(11);
@@ -1036,19 +1322,41 @@ jobs:
 
               private void addMedia(JSONObject owner, LinearLayout box) {
                   Object mm = owner.opt("mediaMeta");
+                  JSONArray arr = null;
                   if (mm instanceof JSONArray) {
-                      JSONArray arr = (JSONArray) mm;
-                      for (int i = 0; i < arr.length(); i++) {
-                          addMediaItem(arr.optJSONObject(i), box);
-                      }
+                      arr = (JSONArray) mm;
                   } else if (mm instanceof JSONObject) {
-                      addMediaItem((JSONObject) mm, box);
+                      arr = new JSONArray();
+                      arr.put((JSONObject) mm);
                   }
+                  if (arr == null) return;
+                  java.util.LinkedHashMap<String, JSONObject> best = new java.util.LinkedHashMap<>();
+                  for (int i = 0; i < arr.length(); i++) {
+                      JSONObject m = arr.optJSONObject(i);
+                      if (m == null) continue;
+                      String key = m.optString("id", "");
+                      if (key.isEmpty()) key = m.optString("url", "i" + i);
+                      JSONObject prev = best.get(key);
+                      if (prev == null) {
+                          best.put(key, m);
+                          continue;
+                      }
+                      boolean pThumb = "image/thumbnail".equals(prev.optString("type", ""));
+                      boolean mThumb = "image/thumbnail".equals(m.optString("type", ""));
+                      if (pThumb && !mThumb) {
+                          best.put(key, m);
+                      } else if (!pThumb && !mThumb
+                              && m.optInt("width", 0) > prev.optInt("width", 0)) {
+                          best.put(key, m);
+                      }
+                  }
+                  for (JSONObject m : best.values()) addMediaItem(m, box);
               }
 
               private void addMediaItem(JSONObject m, LinearLayout box) {
                   if (m == null) return;
                   String type = m.optString("type", "");
+                  if (type.equals("image/thumbnail")) return;
                   if (type.equals("video/megapx")) {
                       addVideoItem(m, box);
                   } else if (type.startsWith("video/")) {
@@ -1148,9 +1456,6 @@ jobs:
                       tv.setText("视频: 未找到 videoId\n" + cut(String.valueOf(m), 200));
                       col.addView(tv);
                   } else {
-                      TextView play = pillButton("▶ 播放视频", PRIMARY, 0xFFFFFFFF);
-                      play.setOnClickListener(v -> playVideo(vid));
-                      col.addView(play);
                       TextView save = pillButton("保存视频", PRIMARY_SOFT, PRIMARY);
                       LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                               ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1197,73 +1502,6 @@ jobs:
                       }
                   }
                   throw new Exception(lastErr);
-              }
-
-              private void playVideo(final String vid) {
-                  Toast.makeText(this, "正在获取视频地址...", Toast.LENGTH_SHORT).show();
-                  new Thread(() -> {
-                      try {
-                          JSONObject v = fetchVideoJson(vid);
-                          java.util.ArrayList<String> urls = new java.util.ArrayList<>();
-                          String u = v.optString("url", "");
-                          String h = v.optString("hlsUrl", "");
-                          String d = v.optString("dashUrl", "");
-                          if (!u.isEmpty()) urls.add(u);
-                          if (!h.isEmpty()) urls.add(h);
-                          if (!d.isEmpty()) urls.add(d);
-                          if (urls.isEmpty()) {
-                              ui.post(() -> Toast.makeText(this, "播放地址为空: " + cut(v.toString(), 200),
-                                      Toast.LENGTH_LONG).show());
-                              return;
-                          }
-                          ui.post(() -> showPlayer(urls, v.toString()));
-                      } catch (Throwable t) {
-                          ui.post(() -> Toast.makeText(this, "视频地址获取失败: " + cut(String.valueOf(t), 160),
-                                  Toast.LENGTH_LONG).show());
-                      }
-                  }).start();
-              }
-
-              private void showPlayer(final java.util.List<String> urls, final String raw) {
-                  Dialog dlg = new Dialog(this);
-                  LinearLayout box = new LinearLayout(this);
-                  box.setOrientation(LinearLayout.VERTICAL);
-                  final VideoView vv = new VideoView(this);
-                  box.addView(vv, new LinearLayout.LayoutParams(
-                          ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
-                  final TextView st = new TextView(this);
-                  st.setTextSize(11);
-                  st.setTextColor(TEXT2);
-                  st.setPadding(dp(8), dp(6), dp(8), dp(6));
-                  st.setText("播放: " + cut(urls.get(0), 110));
-                  box.addView(st);
-                  TextView close = pillButton("关闭", PRIMARY_SOFT, PRIMARY);
-                  close.setOnClickListener(x -> dlg.dismiss());
-                  LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                  clp.setMargins(dp(8), 0, dp(8), dp(8));
-                  box.addView(close, clp);
-                  final int[] idx = {0};
-                  vv.setOnErrorListener((mp, what, extra) -> {
-                      idx[0]++;
-                      if (idx[0] < urls.size()) {
-                          st.setText("重试(" + (idx[0] + 1) + "): " + cut(urls.get(idx[0]), 110));
-                          vv.setVideoURI(Uri.parse(urls.get(idx[0])));
-                          vv.start();
-                          return true;
-                      }
-                      st.setText("播放失败，所有地址均失败:\n" + cut(raw, 300));
-                      return true;
-                  });
-                  vv.setOnPreparedListener(mp -> vv.start());
-                  vv.setMediaController(new MediaController(this));
-                  dlg.setContentView(box);
-                  dlg.show();
-                  if (dlg.getWindow() != null) {
-                      dlg.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
-                              ViewGroup.LayoutParams.WRAP_CONTENT);
-                  }
-                  vv.setVideoURI(Uri.parse(urls.get(0)));
               }
 
               private void saveVideo(final String vid, final TextView btn) {
