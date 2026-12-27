@@ -133,13 +133,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           sdkmanager --list > "$RUNNER_TEMP/sdk-list"
-          image="system-images;android-35;google_apis;x86_64"
-          for v in 37 37.0; do
-            if grep -Fq "system-images;android-$v;google_apis;x86_64" "$RUNNER_TEMP/sdk-list"; then
-              image="system-images;android-$v;google_apis;x86_64"
-              break
-            fi
-          done
+          image="system-images;android-33;default;x86_64"
           echo "Testing on $image"
           sdkmanager --install emulator platform-tools "$image"
           export ANDROID_AVD_HOME="$HOME/.android/avd"
@@ -158,7 +152,7 @@ jobs:
           fi
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx upgrade
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" @upgrade -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" @upgrade -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -cores 2 -memory 2048 -no-metrics -no-snapshot-save -feature -Vulkan > "$RUNNER_TEMP/emulator.log" 2>&1 &
           echo "EMU_PID=$!" >> "$GITHUB_ENV"
       - name: Fetch both signed builds
         run: |
@@ -195,7 +189,9 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          for i in {1..120}; do
+          trap 'adb devices; tail -60 "$RUNNER_TEMP/emulator.log"' ERR
+          for i in {1..100}; do
+            if (( i % 10 == 0 )); then adb devices; adb reconnect offline || true; fi
             if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]]; then break; fi
             kill -0 "$EMU_PID" || { tail -60 "$RUNNER_TEMP/emulator.log"; exit 1; }
             sleep 2
