@@ -37,6 +37,7 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         generation++;
         if (pending != null) pending.cancel();
         actions.loading(false);
+        view.stopScroll();
         posts.clear();
         query = q;
         cursor = "";
@@ -44,7 +45,6 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         busy = done = failed = false;
         status = "加载更多";
         notifyDataSetChanged();
-        view.scrollToPosition(0);
         load();
     }
 
@@ -100,14 +100,7 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
                     cursor = next;
                     done = cursor.isEmpty() || cursor.equals(previous);
                     status = done ? (posts.isEmpty() ? "没有结果" : "没有更多了") : "加载更多";
-                    if (refresh) {
-                        view.stopScroll();
-                        notifyDataSetChanged();
-                        ((LinearLayoutManager)view.getLayoutManager()).scrollToPositionWithOffset(0,0);
-                        return;
-                    }
-                    if (!page.isEmpty()) notifyItemRangeInserted(start, page.size());
-                    notifyItemChanged(posts.size());
+                    publishPage(view, start, page.size());
                 });
             } catch (Exception e) {
                 host.runOnUiThread(() -> {
@@ -129,17 +122,45 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         });
     }
 
+    // The only row before the first response is the footer. Retaining that
+    // anchor while inserting above it can jump straight to the next page.
+    static void publishPage(RecyclerView list, int start, int added) {
+        RecyclerView.Adapter<?> adapter = list.getAdapter();
+        if (start == 0) {
+            list.stopScroll();
+            adapter.notifyDataSetChanged();
+            ((LinearLayoutManager)list.getLayoutManager()).scrollToPositionWithOffset(0, 0);
+        } else {
+            if (added > 0) adapter.notifyItemRangeInserted(start, added);
+            adapter.notifyItemChanged(start + added);
+        }
+    }
+
     private static final String[] FIELDS = {"id","title","excerpt","forumName","likeCount","commentCount","createdAt"};
     @Override public int getItemCount() { return posts.size()+1; }
     @Override public int getItemViewType(int i) { return i == posts.size() ? 1 : 0; }
     @Override public Row onCreateViewHolder(ViewGroup parent, int type) {
         return new Row(host, type);
     }
+    @Override public void onViewAttachedToWindow(Row r) {
+        if (r.getItemViewType() == 1) scheduleNext(r);
+    }
+
+    private void scheduleNext(Row r) {
+        if (done || busy || failed) return;
+        int ticket = generation;
+        int size = posts.size();
+        view.post(() -> {
+            if (ticket == generation && !failed && posts.size() == size
+                    && r.itemView.isAttachedToWindow() && r.getBindingAdapterPosition() == size) load();
+        });
+    }
+
     @Override public void onBindViewHolder(Row r, int i) {
         if (i == posts.size()) {
             r.title.setText(status);
             r.itemView.setOnClickListener(v -> load());
-            if (!done && !busy && !failed) view.post(this::load);
+            if (r.itemView.isAttachedToWindow()) scheduleNext(r);
             return;
         }
         JSONObject p = posts.get(i);

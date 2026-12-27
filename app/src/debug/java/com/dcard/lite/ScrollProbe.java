@@ -14,11 +14,13 @@ final class ScrollProbe {
         LinearLayout root = new LinearLayout(a);
         root.setOrientation(LinearLayout.VERTICAL);
         View scroller;
+        int[] rows = {1};
         if (feed) {
             RecyclerView list = new RecyclerView(a);
+            list.setItemAnimator(null);
             list.setLayoutManager(new LinearLayoutManager(a));
             list.setAdapter(new RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-                @Override public int getItemCount() { return 250; }
+                @Override public int getItemCount() { return rows[0]; }
                 @Override public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup p,int type) {
                     TextView label = new TextView(a);
                     label.setLayoutParams(new RecyclerView.LayoutParams(-1,180));
@@ -46,6 +48,39 @@ final class ScrollProbe {
         int[] requests = {0};
         actions.onRefresh(() -> { requests[0]++; actions.loading(true); });
         a.setContentView(root);
+        if (scroller instanceof RecyclerView list) {
+            LinearLayoutManager layout = (LinearLayoutManager)list.getLayoutManager();
+            list.postDelayed(() -> {
+                check(list.getChildCount()==1, "initial loading row");
+                rows[0]=21;
+                Feed.publishPage(list,0,20);
+                list.postDelayed(() -> {
+                    check(layout.findFirstVisibleItemPosition()==0 && !list.canScrollVertically(-1),
+                            "first batch must start at row 0");
+                    Log.i("MediaProbe","First page anchored at 0");
+                    layout.scrollToPositionWithOffset(5,-27);
+                    list.postDelayed(() -> {
+                        int first=layout.findFirstVisibleItemPosition();
+                        check(first==5, "fixture scroll");
+                        int offset=layout.findViewByPosition(first).getTop();
+                        rows[0]=251;
+                        Feed.publishPage(list,20,230);
+                        list.postDelayed(() -> {
+                            check(layout.findFirstVisibleItemPosition()==first
+                                    && layout.findViewByPosition(first).getTop()==offset, "append moved list");
+                            a.setContentView(new FrameLayout(a));
+                            a.setContentView(root);
+                            list.postDelayed(() -> {
+                                check(layout.findFirstVisibleItemPosition()==first
+                                        && layout.findViewByPosition(first).getTop()==offset, "return moved list");
+                                Log.i("MediaProbe","Append and reattach kept row and pixel offset");
+                                Feed.publishPage(list,0,250);
+                            },350);
+                        },350);
+                    },350);
+                },350);
+            },400);
+        }
         String kind = feed ? "list" : "article";
         actions.postDelayed(() -> {
             View refresh = actions.getChildAt(1);
@@ -71,7 +106,7 @@ final class ScrollProbe {
                     Log.i("MediaProbe","FAB passed "+kind);
                 },1100);
             },650);
-        },850);
+        },feed ? 3000 : 850);
     }
 
     private static void check(boolean ok,String message) {
