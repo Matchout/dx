@@ -31,8 +31,15 @@ final class ScrollProbe {
             scroller = list;
         } else {
             ScrollView page = new ScrollView(a);
-            View longContent = new View(a);
-            page.addView(longContent,new FrameLayout.LayoutParams(-1,24000));
+            LinearLayout longContent = new LinearLayout(a);
+            longContent.setOrientation(LinearLayout.VERTICAL);
+            for (int i=0;i<150;i++) {
+                TextView paragraph=new TextView(a);
+                paragraph.setText("Article paragraph " + i);
+                paragraph.setMinHeight(160);
+                longContent.addView(paragraph);
+            }
+            page.addView(longContent,new FrameLayout.LayoutParams(-1,-2));
             scroller = page;
         }
         ScrollActions actions = new ScrollActions(root, scroller, "刷新");
@@ -50,9 +57,13 @@ final class ScrollProbe {
             actions.loading(false);
             check(refresh.isEnabled(), "refresh enabled");
             if (scroller instanceof RecyclerView rv) rv.scrollToPosition(175);
-            else scroller.scrollTo(0,16000);
+            else {
+                check(scroller.canScrollVertically(1), "fixture must have vertical overflow");
+                scroller.scrollTo(0,16000);
+            }
             actions.postDelayed(() -> {
-                check(top.isShown() && scroller.canScrollVertically(-1), "scrolled");
+                check(scroller.canScrollVertically(-1), "content has not scrolled");
+                check(top.isShown(), "top button did not appear");
                 top.performClick();
                 actions.postDelayed(() -> {
                     check(!scroller.canScrollVertically(-1) && !top.isShown(), "back to top");
