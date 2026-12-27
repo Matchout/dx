@@ -1,0 +1,341 @@
+name: Build Dcard Read Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VERSION_CODE: ${{ github.run_number }}
+
+    steps:
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: '15641748'
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+          packages: 'platform-tools'
+
+      - name: Install SDK Platform 37 and Build Tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ ! -e "$sdk/platforms/android-37" ] && [ -d "$sdk/platforms/android-37.0" ]; then
+            ln -s "$sdk/platforms/android-37.0" "$sdk/platforms/android-37" || true
+          fi
+          ls -1 "$sdk/platforms" "$sdk/build-tools"
+
+      - name: Generate probe project
+        shell: bash
+        run: |
+          set -euo pipefail
+          project_dir="$RUNNER_TEMP/dcard-probe"
+          mkdir -p "$project_dir"
+          cd "$project_dir"
+          mkdir -p app/src/main/java/com/dcard/probe app/src/main/res/values
+
+          cat > settings.gradle.kts << 'S_EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "DcardProbe"
+          include(":app")
+          S_EOF
+
+          cat > build.gradle.kts << 'R_EOF'
+          plugins { id("com.android.application") version "9.3.0" apply false }
+          R_EOF
+
+          cat > gradle.properties << 'P_EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          P_EOF
+
+          cat > app/build.gradle.kts << 'A_EOF'
+          plugins { id("com.android.application") }
+
+          val buildNumber = providers.environmentVariable("VERSION_CODE").getOrElse("1").toInt()
+          android {
+              namespace = "com.dcard.probe"
+              compileSdk = 37
+              compileSdkMinor = 0
+              buildToolsVersion = "37.0.0"
+              defaultConfig {
+                  applicationId = "com.dcard.probe"
+                  minSdk = 29
+                  targetSdk = 35
+                  versionCode = buildNumber
+                  versionName = "1.0.$buildNumber"
+              }
+              signingConfigs {
+                  create("release") {
+                      storeFile = providers.environmentVariable("KEYSTORE_FILE").orNull?.let { file(it) }
+                      storePassword = providers.environmentVariable("KEYSTORE_PASSWORD").orNull
+                      keyAlias = providers.environmentVariable("KEY_ALIAS").orNull
+                      keyPassword = providers.environmentVariable("KEY_PASSWORD").orNull
+                  }
+              }
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      isShrinkResources = false
+                      signingConfig = signingConfigs.getByName("release")
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+          }
+          A_EOF
+
+          cat > app/src/main/AndroidManifest.xml << 'M_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="Dcard Probe"
+                  android:allowBackup="false"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          M_EOF
+
+          cat > app/src/main/res/values/strings.xml << 'ST_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Dcard Probe</string>
+          </resources>
+          ST_EOF
+
+          cat > app/src/main/java/com/dcard/probe/MainActivity.java << 'J_EOF'
+          package com.dcard.probe;
+
+          import android.app.Activity;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.Context;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+
+          import java.io.BufferedReader;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.nio.charset.StandardCharsets;
+
+          public class MainActivity extends Activity {
+
+              private static final String UA = "Dcard-X-Android/8.249.1; DcardWebView; "
+                      + "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) "
+                      + "Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36 Mobile";
+
+              private static final String[] URLS = {
+                      "https://api.dcard.tw/v2/forums/funny",
+                      "https://api.dcard.tw/v2/forums/funny/posts?limit=3",
+                      "https://api.dcard.io/v2/forums/funny",
+                      "https://api.dcard.cc/v2/forums/funny",
+                      "https://www.dcard.tw/_api/forums/funny/posts?limit=3"
+              };
+
+              private final Handler ui = new Handler(Looper.getMainLooper());
+              private TextView out;
+              private Button run;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  int pad = (int) (14 * getResources().getDisplayMetrics().density);
+                  root.setPadding(pad, pad, pad, pad);
+
+                  TextView title = new TextView(this);
+                  title.setText("Dcard read-endpoint probe\nUA (no Approov-Token, no Bearer):\n" + UA);
+                  title.setTextSize(12);
+                  root.addView(title);
+
+                  run = new Button(this);
+                  run.setText("开始探测");
+                  root.addView(run);
+
+                  Button copy = new Button(this);
+                  copy.setText("复制结果");
+                  root.addView(copy);
+
+                  out = new TextView(this);
+                  out.setTextSize(12);
+                  out.setTextIsSelectable(true);
+                  out.setText("(点击开始)");
+                  root.addView(out);
+
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(root);
+                  setContentView(sv);
+
+                  run.setOnClickListener(v -> {
+                      run.setEnabled(false);
+                      out.setText("running...");
+                      new Thread(() -> {
+                          StringBuilder sb = new StringBuilder();
+                          for (String u : URLS) {
+                              sb.append(probe(u)).append("\n\n");
+                          }
+                          String text = sb.toString();
+                          ui.post(() -> {
+                              out.setText(text);
+                              run.setEnabled(true);
+                          });
+                      }).start();
+                  });
+
+                  copy.setOnClickListener(v -> {
+                      ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                      cm.setPrimaryClip(ClipData.newPlainText("dcard-probe", out.getText()));
+                  });
+              }
+
+              private String probe(String url) {
+                  HttpURLConnection c = null;
+                  try {
+                      c = (HttpURLConnection) new URL(url).openConnection();
+                      c.setRequestMethod("GET");
+                      c.setConnectTimeout(8000);
+                      c.setReadTimeout(8000);
+                      c.setInstanceFollowRedirects(true);
+                      c.setRequestProperty("User-Agent", UA);
+                      c.setRequestProperty("Accept", "application/json");
+                      c.setRequestProperty("Accept-Language", "zh-TW");
+                      int code = c.getResponseCode();
+                      InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                      StringBuilder body = new StringBuilder();
+                      if (in != null) {
+                          try (BufferedReader r = new BufferedReader(
+                                  new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                              char[] buf = new char[512];
+                              int n;
+                              int total = 0;
+                              while ((n = r.read(buf)) > 0 && total < 600) {
+                                  int take = Math.min(n, 600 - total);
+                                  body.append(buf, 0, take);
+                                  total += take;
+                              }
+                          }
+                      }
+                      return "[" + code + "] " + url + "\n" + body
+                              + (c.getContentType() == null ? "" : "\nctype=" + c.getContentType());
+                  } catch (Throwable t) {
+                      return "[ERR] " + url + "\n" + t;
+                  } finally {
+                      if (c != null) c.disconnect();
+                  }
+              }
+          }
+          J_EOF
+
+      - name: Install Gradle 9.5.0
+        shell: bash
+        working-directory: ${{ runner.temp }}/dcard-probe
+        run: |
+          set -euo pipefail
+          url='https://services.gradle.org/distributions/gradle-9.5.0-bin.zip'
+          curl --fail --silent --show-error --location --retry 3 --max-time 300 "$url" --output "$RUNNER_TEMP/gradle.zip"
+          curl --fail --silent --show-error --location --retry 3 --max-time 60 "$url.sha256" --output "$RUNNER_TEMP/gradle.zip.sha256"
+          expected=$(tr -d ' \r\n' < "$RUNNER_TEMP/gradle.zip.sha256")
+          test ${#expected} -eq 64
+          actual=$(sha256sum "$RUNNER_TEMP/gradle.zip" | cut -d' ' -f1)
+          if [ "$actual" != "$expected" ]; then
+            echo "Gradle zip digest mismatch: $actual != $expected" >&2
+            exit 1
+          fi
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "GRADLE_BIN=$RUNNER_TEMP/gradle-9.5.0/bin" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/gradle-9.5.0/bin/gradle" --version
+
+      - name: Build signed release
+        shell: bash
+        working-directory: ${{ runner.temp }}/dcard-probe
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          sigdir=$(mktemp -d "$RUNNER_TEMP/dcard-probe-signing.XXXXXX")
+          trap 'rm -rf "$sigdir"' EXIT
+          export KEYSTORE_FILE="$sigdir/dcardprobe.jks"
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            : "${KEYSTORE_PASSWORD:?KEYSTORE_B64 is set but KEYSTORE_PASSWORD is empty}"
+            : "${KEY_ALIAS:?KEYSTORE_B64 is set but KEY_ALIAS is empty}"
+            : "${KEY_PASSWORD:?KEYSTORE_B64 is set but KEY_PASSWORD is empty}"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            test -s "$KEYSTORE_FILE"
+            echo "keystore: decoded from KEYSTORE_B64"
+          else
+            KEYSTORE_PASSWORD="dcardprobe-ephemeral"
+            KEY_ALIAS="dcardprobe"
+            KEY_PASSWORD="$KEYSTORE_PASSWORD"
+            export KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+              -dname "CN=DcardProbe Ephemeral,OU=Dev,O=Local,L=City,ST=State,C=CN"
+            test -s "$KEYSTORE_FILE"
+            echo "::warning::KEYSTORE_B64 is not configured; signed with an EPHEMERAL key."
+            echo "::warning::This APK cannot upgrade an existing install: uninstall first."
+          fi
+          unset KEYSTORE_B64
+          "$GRADLE_BIN/gradle" :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Verify and upload
+        shell: bash
+        working-directory: ${{ runner.temp }}/dcard-probe
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/release/app-release.apk
+          tools="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/37.0.0"
+          test -s "$apk"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | head -20
+          sha256sum "$apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DcardProbe-v${{ github.run_number }}
+          path: ${{ runner.temp }}/dcard-probe/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
