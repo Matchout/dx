@@ -83,7 +83,7 @@ jobs:
                   minSdk = 29
                   targetSdk = 35
                   versionCode = buildNumber
-                  versionName = "4.0.$buildNumber"
+                  versionName = "5.0.$buildNumber"
               }
               signingConfigs {
                   create("release") {
@@ -151,6 +151,7 @@ jobs:
           import android.util.Base64;
           import android.view.ViewGroup;
           import android.webkit.CookieManager;
+          import android.webkit.JavascriptInterface;
           import android.webkit.WebResourceRequest;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
@@ -227,6 +228,8 @@ jobs:
                   CookieManager.getInstance().setAcceptCookie(true);
                   CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
 
+                  web.addJavascriptInterface(new NativeBridge(), "native");
+
                   web.setWebViewClient(new WebViewClient() {
                       @Override
                       public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -242,6 +245,38 @@ jobs:
 
                   relogin.setOnClickListener(v -> startLogin());
                   startLogin();
+              }
+
+              public class NativeBridge {
+                  @JavascriptInterface
+                  public void postMessage(String raw) {
+                      try {
+                          JSONObject o = new JSONObject(raw);
+                          String type = o.optString("type", "");
+                          if (!"authorizationCode".equals(type)) {
+                              setStatus("bridge message: " + type);
+                              return;
+                          }
+                          JSONObject p = o.optJSONObject("payload");
+                          if (p == null) {
+                              setStatus("authorizationCode without payload");
+                              return;
+                          }
+                          String code = p.optString("code", "");
+                          String redirect = p.optString("redirect_uri", "");
+                          String st = p.optString("state", "");
+                          if (code.isEmpty() || exchanged) return;
+                          if (!st.isEmpty() && !st.equals(state)) {
+                              setStatus("state mismatch");
+                              return;
+                          }
+                          exchanged = true;
+                          setStatus("bridge code ok\nredirect_uri=" + redirect + "\nexchanging...");
+                          exchange(code, redirect);
+                      } catch (Throwable t) {
+                          setStatus("[ERR] bridge: " + t);
+                      }
+                  }
               }
 
               private void startLogin() {
@@ -282,7 +317,7 @@ jobs:
                   String err = u.getQueryParameter("error");
                   String redirect = u.buildUpon().clearQuery().build().toString();
                   if (code == null || exchanged) {
-                      setStatus("callback without code\nerror=" + err + "\n" + url);
+                      setStatus("callback without code\nerror=" + err);
                       return true;
                   }
                   exchanged = true;
