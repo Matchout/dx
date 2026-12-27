@@ -83,7 +83,7 @@ jobs:
                   minSdk = 29
                   targetSdk = 35
                   versionCode = buildNumber
-                  versionName = "1.0.$buildNumber"
+                  versionName = "2.0.$buildNumber"
               }
               signingConfigs {
                   create("release") {
@@ -104,6 +104,9 @@ jobs:
                   sourceCompatibility = JavaVersion.VERSION_17
                   targetCompatibility = JavaVersion.VERSION_17
               }
+          }
+          dependencies {
+              implementation("com.squareup.okhttp3:okhttp:5.4.0")
           }
           A_EOF
 
@@ -150,12 +153,13 @@ jobs:
           import android.widget.ScrollView;
           import android.widget.TextView;
 
-          import java.io.BufferedReader;
-          import java.io.InputStream;
-          import java.io.InputStreamReader;
-          import java.net.HttpURLConnection;
-          import java.net.URL;
-          import java.nio.charset.StandardCharsets;
+          import java.util.Collections;
+          import java.util.concurrent.TimeUnit;
+
+          import okhttp3.OkHttpClient;
+          import okhttp3.Protocol;
+          import okhttp3.Request;
+          import okhttp3.Response;
 
           public class MainActivity extends Activity {
 
@@ -164,11 +168,11 @@ jobs:
                       + "Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36 Mobile";
 
               private static final String[] URLS = {
+                      "https://www.dcard.tw/",
                       "https://api.dcard.tw/v2/forums/funny",
                       "https://api.dcard.tw/v2/forums/funny/posts?limit=3",
                       "https://api.dcard.io/v2/forums/funny",
-                      "https://api.dcard.cc/v2/forums/funny",
-                      "https://www.dcard.tw/_api/forums/funny/posts?limit=3"
+                      "https://api.dcard.cc/v2/forums/funny"
               };
 
               private final Handler ui = new Handler(Looper.getMainLooper());
@@ -184,7 +188,7 @@ jobs:
                   root.setPadding(pad, pad, pad, pad);
 
                   TextView title = new TextView(this);
-                  title.setText("Dcard read-endpoint probe\nUA (no Approov-Token, no Bearer):\n" + UA);
+                  title.setText("Dcard read-endpoint probe v2 (OkHttp 5.4.0)\nUA (no Approov-Token, no Bearer):\n" + UA);
                   title.setTextSize(12);
                   root.addView(title);
 
@@ -197,7 +201,7 @@ jobs:
                   root.addView(copy);
 
                   out = new TextView(this);
-                  out.setTextSize(12);
+                  out.setTextSize(11);
                   out.setTextIsSelectable(true);
                   out.setText("(点击开始)");
                   root.addView(out);
@@ -211,8 +215,16 @@ jobs:
                       out.setText("running...");
                       new Thread(() -> {
                           StringBuilder sb = new StringBuilder();
+                          OkHttpClient h2 = new OkHttpClient.Builder()
+                                  .connectTimeout(8, TimeUnit.SECONDS)
+                                  .readTimeout(8, TimeUnit.SECONDS)
+                                  .build();
+                          OkHttpClient h1 = h2.newBuilder()
+                                  .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                                  .build();
                           for (String u : URLS) {
-                              sb.append(probe(u)).append("\n\n");
+                              sb.append(probe(h2, u, "default")).append("\n");
+                              sb.append(probe(h1, u, "h1only")).append("\n\n");
                           }
                           String text = sb.toString();
                           ui.post(() -> {
@@ -228,39 +240,23 @@ jobs:
                   });
               }
 
-              private String probe(String url) {
-                  HttpURLConnection c = null;
+              private String probe(OkHttpClient client, String url, String tag) {
                   try {
-                      c = (HttpURLConnection) new URL(url).openConnection();
-                      c.setRequestMethod("GET");
-                      c.setConnectTimeout(8000);
-                      c.setReadTimeout(8000);
-                      c.setInstanceFollowRedirects(true);
-                      c.setRequestProperty("User-Agent", UA);
-                      c.setRequestProperty("Accept", "application/json");
-                      c.setRequestProperty("Accept-Language", "zh-TW");
-                      int code = c.getResponseCode();
-                      InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-                      StringBuilder body = new StringBuilder();
-                      if (in != null) {
-                          try (BufferedReader r = new BufferedReader(
-                                  new InputStreamReader(in, StandardCharsets.UTF_8))) {
-                              char[] buf = new char[512];
-                              int n;
-                              int total = 0;
-                              while ((n = r.read(buf)) > 0 && total < 600) {
-                                  int take = Math.min(n, 600 - total);
-                                  body.append(buf, 0, take);
-                                  total += take;
-                              }
-                          }
+                      Request req = new Request.Builder()
+                              .url(url)
+                              .header("User-Agent", UA)
+                              .header("Accept", "application/json")
+                              .header("Accept-Language", "zh-TW")
+                              .build();
+                      try (Response resp = client.newCall(req).execute()) {
+                          String body = resp.body() == null ? "" : resp.body().string();
+                          if (body.length() > 300) body = body.substring(0, 300);
+                          body = body.replace("\n", " ");
+                          return tag + " [" + resp.code() + "] proto=" + resp.protocol()
+                                  + " " + url + "\n" + body;
                       }
-                      return "[" + code + "] " + url + "\n" + body
-                              + (c.getContentType() == null ? "" : "\nctype=" + c.getContentType());
                   } catch (Throwable t) {
-                      return "[ERR] " + url + "\n" + t;
-                  } finally {
-                      if (c != null) c.disconnect();
+                      return tag + " [ERR] " + url + "\n" + t;
                   }
               }
           }
