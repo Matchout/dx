@@ -72,8 +72,7 @@ import okhttp3.Response;
 import static com.dcard.lite.Session.*;
 import com.dcard.lite.LoginDiagnostic.Stage;
 import java.util.concurrent.*;
-import androidx.webkit.WebViewCompat;
-import androidx.webkit.WebViewFeature;
+import android.webkit.JavascriptInterface;
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.RequestBuilder;
 import android.graphics.drawable.Drawable;
@@ -124,6 +123,7 @@ public class MainActivity extends Activity {
 
     private void disposeWeb() {
         if (web == null) return;
+        web.removeJavascriptInterface("native");
         web.stopLoading();
         if (web.getParent() instanceof ViewGroup parent) parent.removeView(web);
         web.destroy();
@@ -415,33 +415,13 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebViewCompat.addWebMessageListener(web, "native", Policy.ORIGINS,
-                    (view, message, origin, main, proxy) -> {
-                if (web != view || exchanged || !main) return;
-                if (!Policy.trusted(origin.toString()) || !Policy.trusted(view.getUrl())) {
-                    report(Stage.ORIGIN);
-                    return;
-                }
-                try {
-                    JSONObject o = new JSONObject(message.getData());
-                    if (!"authorizationCode".equals(o.optString("type"))) return;
-                    JSONObject p = o.getJSONObject("payload");
-                    report(Stage.BRIDGE);
-                    String state = p.isNull("state") ? "" : p.optString("state");
-                    String redirect = p.isNull("redirect_uri") ? "" : p.optString("redirect_uri");
-                    if (!Policy.bridgeState(authState, state, main)) { report(Stage.STATE); return; }
-                    if (p.isNull("code") || p.optString("code").trim().isEmpty()
-                            || !Policy.bridgeRedirect(redirect)) { report(Stage.INVALID); return; }
-                    if (state.isEmpty()) report(Stage.NO_STATE);
-                    exchangeOnce(p.getString("code"), redirect);
-                } catch (Exception invalid) { report(Stage.INVALID); }
-            });
-        }
+        web.addJavascriptInterface(new NativeBridge(web), "native");
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (view != web) return true;
-                return request.isForMainFrame() && intercept(request.getUrl().toString());
+                String target = request.getUrl().toString();
+                if (request.isForMainFrame()) return intercept(target);
+                return Policy.callback(target) && Policy.trusted(view.getUrl()) && intercept(target);
             }
             @Override public void onPageStarted(WebView view, String url, Bitmap icon) {
                 if (view != web || intercept(url)) view.stopLoading();
@@ -464,9 +444,42 @@ public class MainActivity extends Activity {
         startAuthorize();
     }
 
+    // v2.0.15 exposed a Java method called native.postMessage(String).
+    // A bridge belongs to one WebView and does not expose any session data.
+    public final class NativeBridge {
+        private final WebView owner;
+        NativeBridge(WebView owner) { this.owner = owner; }
+
+        @JavascriptInterface
+        public void postMessage(String raw) {
+            if (raw == null || raw.length() > 65536) return;
+            ui.post(() -> {
+                if (owner != web || exchanged || isDestroyed() || isFinishing()) return;
+                String page = owner.getUrl();
+                if (!Policy.trusted(page)) return;
+                try {
+                    JSONObject o = new JSONObject(raw);
+                    if (!"authorizationCode".equals(o.optString("type"))) return;
+                    report(Stage.BRIDGE);
+                    JSONObject payload = o.getJSONObject("payload");
+                    String code = payload.optString("code", "");
+                    String state = payload.isNull("state") ? "" : payload.optString("state");
+                    String redirect = payload.isNull("redirect_uri") ? "" : payload.optString("redirect_uri");
+                    if (payload.isNull("code") || code.trim().isEmpty() || !Policy.bridgeRedirect(redirect)) {
+                        report(Stage.INVALID);
+                        return;
+                    }
+                    if (!Policy.bridgeState(authState, state, true)) { report(Stage.STATE); return; }
+                    if (state.isEmpty()) report(Stage.NO_STATE);
+                    exchangeOnce(code, redirect);
+                } catch (org.json.JSONException invalid) { report(Stage.INVALID); }
+            });
+        }
+    }
+
     private boolean intercept(String url) {
         if (exchanged) return true;
-        if (!Policy.loginPage(url)) {
+        if (!Policy.loginPage(url) && !Policy.callback(url)) {
             report(Stage.NAV);
             return true;
         }
@@ -532,7 +545,6 @@ public class MainActivity extends Activity {
         session = new Session(vault);
         loginTrace.clear();
         report(Stage.PREPARE);
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) report(Stage.URL_ONLY);
         try {
             byte[] raw = new byte[64];
             new SecureRandom().nextBytes(raw);

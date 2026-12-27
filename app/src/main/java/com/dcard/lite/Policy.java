@@ -13,9 +13,19 @@ final class Policy {
     }
 
     static boolean callback(String url) {
-        if (!trusted(url)) return false;
+        if (!trusted(url) && !nativeCallback(url)) return false;
+        if (nativeCallback(url)) return true;
         URI u = URI.create(url);
         return "/native/callback".equals(u.getRawPath()) && u.getRawFragment() == null;
+    }
+
+    private static boolean nativeCallback(String url) {
+        try {
+            URI u = URI.create(url);
+            return "dcard".equals(u.getScheme()) && u.getRawFragment() == null &&
+                    (("native".equals(u.getRawAuthority()) && "/callback".equals(u.getRawPath())) ||
+                     (u.getRawAuthority() == null && "/native/callback".equals(u.getRawPath())));
+        } catch (Exception e) { return false; }
     }
 
     static boolean valid(String expected, String state, String redirect, String code) {

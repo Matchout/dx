@@ -15,6 +15,13 @@ public class LoginTest {
         assertEquals(78, Session.SCOPES.split(" ").length);
     }
 
+    @Test public void legacyCallback() {
+        assertTrue(Policy.callback("dcard://native/callback?code=example&state=s"));
+        assertFalse(Policy.callback("dcard://untrusted/native/callback"));
+        assertFalse(Policy.callback("https://untrusted.invalid/native/callback"));
+        assertFalse(Policy.valid("s", "wrong", "dcard://native/callback", "a"));
+    }
+
     @Test public void legacyMessages() {
         assertTrue(Policy.bridgeState("expected", "", true));
         assertFalse(Policy.bridgeState("expected", "", false));

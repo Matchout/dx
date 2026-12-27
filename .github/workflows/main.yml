@@ -68,6 +68,17 @@ jobs:
           "$RUNNER_TEMP/gradle-9.5.0/bin/gradle" --version
       - name: Test and build optimized APK
         run: '"$GRADLE_BIN/gradle" :app:testDebugUnitTest :app:assembleRelease --no-daemon'
+      - uses: actions/checkout@v4
+        if: contains(github.event.head_commit.message, '[restore-15]')
+        with:
+          persist-credentials: false
+          ref: 5633a4d5b8d7ad7fcae2d87b279ed8c1cbd420b4
+          path: snapshot
+      - name: Rebuild original app with current version code
+        if: contains(github.event.head_commit.message, '[restore-15]')
+        run: |
+          python3 ci/restore.py snapshot/.github/workflows/main.yml "$RUNNER_TEMP/restore"
+          "$GRADLE_BIN/gradle" -p "$RUNNER_TEMP/restore" :app:assembleRelease --no-daemon
       - name: Check signing reproducibility with test input
         run: |
           set -eu
@@ -107,7 +118,23 @@ jobs:
           "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$apk" > "$d/manifest"
           grep -F "package: name='com.dcard.lite' versionCode='$VERSION_CODE' versionName='2.1.$PATCH'" "$d/manifest"
           sha256sum "$apk"
+          if [[ -d "$RUNNER_TEMP/restore" ]]; then
+            restore=Restore-2.0.15.apk
+            "$tool" sign --key "$d/key.pk8" --cert "$d/cert.der" --out "$restore" "$RUNNER_TEMP/restore/app/build/outputs/apk/release/app-release-unsigned.apk"
+            "$tool" verify --verbose --print-certs "$restore" | tee "$d/restore"
+            grep -F "certificate SHA-256 digest: $(sha256sum "$d/cert.der" | cut -d' ' -f1)" "$d/restore"
+            "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$restore" > "$d/baseline"
+            grep -F "package: name='com.dcard.lite' versionCode='$VERSION_CODE' versionName='2.0.15-restore'" "$d/baseline"
+            sha256sum "$restore"
+            echo "restore=true" >> "$GITHUB_OUTPUT"
+          fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.restore == 'true'
+        with:
+          name: Restore-2.0.15
+          path: Restore-2.0.15.apk
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: steps.sign.outputs.ready == 'true'
         with:
@@ -228,5 +255,26 @@ jobs:
           grep -q '复制登录诊断' "$RUNNER_TEMP/login.xml" && echo "Login diagnostics button visible" || echo "Login layout not detected"
           rm -f "$RUNNER_TEMP/login.xml"
           adb shell rm -f /sdcard/login.xml
+      - name: Verify restoration over both versions
+        if: contains(github.event.head_commit.message, '[restore-15]')
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          gh run download "$GITHUB_RUN_ID" -n Restore-2.0.15 -D fallback
+          pkg=com.dcard.lite
+          adb install -r fallback/Restore-2.0.15.apk
+          adb shell dumpsys package "$pkg" > restore.info
+          grep -F "versionName=2.0.15-restore" restore.info
+          grep -m1 'firstInstallTime=' restore.info > restore.time
+          cmp old.time restore.time
+          adb shell am start -W -n "$pkg/.MainActivity"
+          sleep 6
+          adb shell pidof "$pkg"
+          adb uninstall "$pkg"
+          adb install old.apk
+          adb install -r fallback/Restore-2.0.15.apk
+          adb shell dumpsys package "$pkg" > direct.info
+          grep -F "versionName=2.0.15-restore" direct.info
+          echo "Direct rollback and same-code replacement verified"
       - if: always()
         run: '"$ANDROID_HOME/platform-tools/adb" emu kill || true'
