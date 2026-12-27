@@ -15,6 +15,10 @@ public final class MediaProbe extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         String mode=getIntent().getStringExtra("mode");
+        if ("list".equals(mode) || "article".equals(mode)) {
+            ScrollProbe.run(this,"list".equals(mode));
+            return;
+        }
         if ("photos".equals(mode)) {
             viewer=new PhotoViewer(this,3,1,new PhotoViewer.Loader(){
                 @Override public void preview(int index,ImageView view) { }

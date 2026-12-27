@@ -11,6 +11,7 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
     private final MainActivity host;
     private final ArrayList<JSONObject> posts = new ArrayList<>();
     private final RecyclerView view;
+    private final ScrollActions actions;
     private final String alias;
     private String query, cursor = "", status = "加载更多";
     private boolean popular, busy, done, failed;
@@ -28,12 +29,14 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         view.setLayoutManager(new LinearLayoutManager(host));
         view.setAdapter(this);
         view.setItemAnimator(null);
-        root.addView(view, new LinearLayout.LayoutParams(-1, 0, 1f));
+        actions = new ScrollActions(root, view, alias == null ? "刷新搜索结果" : "刷新看板");
+        actions.onRefresh(() -> load(true));
     }
 
     void reset(String q, boolean hot) {
         generation++;
         if (pending != null) pending.cancel();
+        actions.loading(false);
         posts.clear();
         query = q;
         cursor = "";
@@ -45,20 +48,28 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         load();
     }
 
-    private void load() {
-        if (busy || done || !view.isAttachedToWindow()) return;
+    private void load() { load(false); }
+
+    private void load(boolean refresh) {
+        if (!view.isAttachedToWindow() || (!refresh && (busy || done))) return;
+        if (refresh) {
+            generation++;
+            if (pending != null) pending.cancel();
+        }
+        final String oldStatus = status;
+        if (refresh || posts.isEmpty()) actions.loading(true);
         busy = true;
         failed = false;
         status = "加载中…";
         notifyItemChanged(posts.size());
         final int ticket = generation;
         RequestScope scope = pending = new RequestScope();
-        final String previous = cursor;
+        final String previous = refresh ? "" : cursor;
         final String path = alias == null
                 ? "v2/search/all?country=TW&field=all&highlight=true&nsfw=true&platform=android&sort=relevance&since=0&query="
-                    + MainActivity.enc(query) + (cursor.isEmpty() ? "" : "&nextKey=" + MainActivity.enc(cursor))
+                    + MainActivity.enc(query) + (previous.isEmpty() ? "" : "&nextKey=" + MainActivity.enc(previous))
                 : "v2/forums/" + MainActivity.enc(alias) + "/posts?limit=20&popular=" + popular
-                    + (cursor.isEmpty() ? "" : "&before=" + cursor);
+                    + (previous.isEmpty() ? "" : "&before=" + previous);
         host.io.execute(() -> {
             try {
                 String json = session.get(path, scope);
@@ -82,11 +93,19 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
                 host.runOnUiThread(() -> {
                     if (generation != ticket || host.isDestroyed()) return;
                     busy = false;
+                    actions.loading(false);
+                    if (refresh) posts.clear();
                     int start = posts.size();
                     posts.addAll(page);
                     cursor = next;
                     done = cursor.isEmpty() || cursor.equals(previous);
                     status = done ? (posts.isEmpty() ? "没有结果" : "没有更多了") : "加载更多";
+                    if (refresh) {
+                        view.stopScroll();
+                        notifyDataSetChanged();
+                        ((LinearLayoutManager)view.getLayoutManager()).scrollToPositionWithOffset(0,0);
+                        return;
+                    }
                     if (!page.isEmpty()) notifyItemRangeInserted(start, page.size());
                     notifyItemChanged(posts.size());
                 });
@@ -94,6 +113,14 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
                 host.runOnUiThread(() -> {
                     if (generation != ticket || host.isDestroyed()) return;
                     busy = false;
+                    actions.loading(false);
+                    if (refresh && !posts.isEmpty()) {
+                        status = done ? oldStatus : "加载更多";
+                        notifyItemChanged(posts.size());
+                        if (view.isAttachedToWindow())
+                            Toast.makeText(host,"刷新失败，已保留原列表",Toast.LENGTH_SHORT).show();
+                        return;
+                    }
                     failed = true;
                     status = "加载失败，点此重试";
                     notifyItemChanged(posts.size());

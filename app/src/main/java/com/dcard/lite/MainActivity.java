@@ -632,7 +632,8 @@ public class MainActivity extends Activity {
         return chip;
     }
 
-    private void loadSubscribedForums(final LinearLayout wrap) {
+    private void loadSubscribedForums(final LinearLayout wrap, ScrollActions actions) {
+        actions.loading(true);
         Session owner = session;
         int ticket = ++subsGeneration;
         RequestScope scope = new RequestScope();
@@ -658,6 +659,12 @@ public class MainActivity extends Activity {
             final String ferr = err;
             ui.post(() -> {
                 if (isDestroyed() || session != owner || ticket != subsGeneration || !wrap.isAttachedToWindow()) return;
+                scope.finish();
+                actions.loading(false);
+                if (out == null && subscribedCache != null) {
+                    Toast.makeText(this, "刷新失败，已保留原看板", Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 if (out != null) subscribedCache = out;
                 renderSubscribedForums(wrap, out, ferr);
             });
@@ -796,15 +803,8 @@ public class MainActivity extends Activity {
         subLabel.setPadding(dp(18), dp(16), 0, dp(4));
         subHead.addView(subLabel, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView refresh = pillButton("刷新", PRIMARY_SOFT, PRIMARY);
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.setMargins(0, dp(12), dp(18), 0);
-        refresh.setOnClickListener(v -> {
-            subscribedCache = null;
-            loadSubscribedForums(subWrap);
-        });
-        subHead.addView(refresh, rlp);
+        ScrollActions actions = new ScrollActions(root, sv, "刷新追踪看板");
+        actions.onRefresh(() -> loadSubscribedForums(subWrap, actions));
         wrap.addView(subHead);
         wrap.addView(subWrap);
         if (subscribedCache != null) {
@@ -816,7 +816,7 @@ public class MainActivity extends Activity {
             subLoading.setTextColor(TEXT2);
             subLoading.setPadding(dp(18), dp(6), 0, dp(6));
             subWrap.addView(subLoading);
-            loadSubscribedForums(subWrap);
+            loadSubscribedForums(subWrap, actions);
         }
 
         TextView sec = new TextView(this);
@@ -875,9 +875,8 @@ public class MainActivity extends Activity {
         llp.setMargins(dp(18), dp(24), dp(18), 0);
         wrap.addView(logout, llp);
 
+        wrap.setPadding(0, dp(6), 0, dp(148));
         sv.addView(wrap);
-        root.addView(sv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         content.removeAllViews();
         content.addView(root);
@@ -993,91 +992,106 @@ public class MainActivity extends Activity {
         loading.setTextColor(TEXT2);
         loading.setGravity(Gravity.CENTER);
         loading.setPadding(dp(12), dp(24), dp(12), dp(24));
-        root.addView(loading);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(loading);
+        ScrollActions actions = new ScrollActions(root, sv, "刷新文章和留言");
+        actions.onRefresh(() -> loadDetail(id, sv, actions, loading));
         content.removeAllViews();
         content.addView(root);
+        loadDetail(id, sv, actions, loading);
+    }
 
+    private void loadDetail(long id, ScrollView sv, ScrollActions actions, TextView loading) {
+        boolean refreshing = sv.getChildAt(0) != loading;
+        actions.loading(true);
+        if (!refreshing) loading.setText("加载中…");
         Session owner = session;
         RequestScope scope = new RequestScope();
-        scope.untilDetached(root);
+        scope.untilDetached(sv);
         io.execute(() -> {
             try {
-                JSONObject p = new JSONObject(owner.get("v2/posts/" + id, scope));
-                ui.post(() -> {
-                    if (isDestroyed() || !root.isAttachedToWindow()) return;
-                    root.removeView(loading);
-                    ScrollView sv = new ScrollView(this);
-
-                    LinearLayout wrap = new LinearLayout(this);
-                    wrap.setOrientation(LinearLayout.VERTICAL);
-                    wrap.setPadding(0, dp(8), 0, dp(20));
-
-                    LinearLayout main = card();
-                    final String postTitle = p.optString("title", "");
-                    TextView title = new TextView(this);
-                    title.setText(postTitle);
-                    title.setTextSize(20);
-                    title.setTextColor(TEXT);
-                    title.setTypeface(Typeface.DEFAULT_BOLD);
-                    title.setLineSpacing(dp(3), 1f);
-                    title.setOnLongClickListener(v -> {
-                        showCopyDialog(postTitle);
-                        return true;
-                    });
-                    main.addView(title);
-
-                    TextView meta = new TextView(this);
-                    meta.setText(p.optString("forumName", "") + " · "
-                            + fmtTime(p.optString("createdAt", ""))
-                            + "   ♥ " + p.optInt("likeCount", 0)
-                            + "   💬 " + p.optInt("commentCount", 0));
-                    meta.setTextSize(12);
-                    meta.setTextColor(TEXT2);
-                    meta.setPadding(0, dp(6), 0, 0);
-                    main.addView(meta);
-
-                    String postContent = p.optString("content", "（无正文）");
-                    TextView body = new TextView(this);
-                    body.setText(postContent);
-                    body.setTextSize(15);
-                    body.setTextColor(TEXT);
-                    body.setLineSpacing(dp(4), 1f);
-                    body.setPadding(0, dp(12), 0, dp(4));
-                    enableLinks(body, postContent);
-                    main.addView(body);
-
-                    addMedia(p, main);
-                    addCard(wrap, main);
-
-                    TextView ch = new TextView(this);
-
-                    ch.setText("正在加载留言…");
-                    ch.setTextSize(15);
-                    ch.setTextColor(TEXT);
-                    ch.setTypeface(Typeface.DEFAULT_BOLD);
-                    ch.setPadding(dp(18), dp(14), 0, dp(6));
-                    wrap.addView(ch);
-                    sv.addView(wrap);
-                    root.addView(sv, new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-                    io.execute(() -> {
-                        try {
-                            JSONArray comments = new JSONArray(owner.get("v2/posts/" + id + "/comments", scope));
-                            ui.post(() -> {
-                                if (isDestroyed() || !root.isAttachedToWindow()) return;
-                                ch.setText("留言 " + comments.length());
-                                renderComments(comments, wrap);
-                            });
-                        } catch (Exception e) {
-                            ui.post(() -> ch.setText("留言加载失败"));
-                        }
-                    });
+                JSONObject post = new JSONObject(owner.get("v2/posts/" + id, scope));
+                if (!refreshing) ui.post(() -> {
+                    if (!isDestroyed() && sv.isAttachedToWindow())
+                        renderArticle(sv, post);
                 });
-            } catch (Exception t) {
-                ui.post(() -> loading.setText("文章加载失败，请返回重试"));
+                JSONArray comments = new JSONArray(owner.get("v2/posts/" + id + "/comments", scope));
+                ui.post(() -> {
+                    scope.finish();
+                    if (isDestroyed() || !sv.isAttachedToWindow()) return;
+                    int y = sv.getScrollY();
+                    if (refreshing) renderArticle(sv, post);
+                    LinearLayout wrap = (LinearLayout)sv.getChildAt(0);
+                    TextView header = (TextView)wrap.getChildAt(1);
+                    header.setText("留言 " + comments.length());
+                    renderComments(comments, wrap);
+                    if (refreshing) sv.post(() -> sv.scrollTo(0, y));
+                    actions.loading(false);
+                });
+            } catch (Exception error) {
+                ui.post(() -> {
+                    scope.finish();
+                    if (isDestroyed() || !sv.isAttachedToWindow()) return;
+                    actions.loading(false);
+                    if (refreshing) {
+                        Toast.makeText(this,"刷新失败，已保留原内容",Toast.LENGTH_SHORT).show();
+                    } else if (sv.getChildAt(0) == loading) {
+                        loading.setText("文章加载失败，点右下角刷新重试");
+                    } else {
+                        LinearLayout wrap = (LinearLayout)sv.getChildAt(0);
+                        ((TextView)wrap.getChildAt(1)).setText("留言加载失败，点右下角刷新重试");
+                    }
+                });
             }
         });
+    }
+
+    private void renderArticle(ScrollView sv, JSONObject p) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(0, dp(8), 0, dp(148));
+        LinearLayout main = card();
+        final String postTitle = p.optString("title", "");
+        TextView title = new TextView(this);
+        title.setText(postTitle);
+        title.setTextSize(20);
+        title.setTextColor(TEXT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setLineSpacing(dp(3), 1f);
+        title.setOnLongClickListener(v -> {
+            showCopyDialog(postTitle);
+            return true;
+        });
+        main.addView(title);
+        TextView meta = new TextView(this);
+        meta.setText(p.optString("forumName", "") + " · "
+                + fmtTime(p.optString("createdAt", ""))
+                + "   ♥ " + p.optInt("likeCount", 0)
+                + "   💬 " + p.optInt("commentCount", 0));
+        meta.setTextSize(12);
+        meta.setTextColor(TEXT2);
+        meta.setPadding(0, dp(6), 0, 0);
+        main.addView(meta);
+        String postContent = p.optString("content", "（无正文）");
+        TextView body = new TextView(this);
+        body.setText(postContent);
+        body.setTextSize(15);
+        body.setTextColor(TEXT);
+        body.setLineSpacing(dp(4), 1f);
+        body.setPadding(0, dp(12), 0, dp(4));
+        enableLinks(body, postContent);
+        main.addView(body);
+        addMedia(p, main);
+        addCard(wrap, main);
+        TextView ch = new TextView(this);
+        ch.setText("正在加载留言…");
+        ch.setTextSize(15);
+        ch.setTextColor(TEXT);
+        ch.setTypeface(Typeface.DEFAULT_BOLD);
+        ch.setPadding(dp(18), dp(14), 0, dp(6));
+        wrap.addView(ch);
+        sv.removeAllViews();
+        sv.addView(wrap);
     }
 
     private void renderComments(JSONArray comments, LinearLayout wrap) {

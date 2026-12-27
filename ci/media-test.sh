@@ -17,6 +17,10 @@ launch_probe() {
   adb logcat -c
   adb shell am start -W -n "$pkg/com.dcard.lite.MediaProbe" --es mode "$1"
 }
+for type in list article; do
+  launch_probe "$type"
+  check_marker "FAB passed $type"
+done
 launch_probe photos
 check_marker 'centered 1'
 adb shell input swipe "$((w*8/10))" "$((h/2))" "$((w*2/10))" "$((h/2))" 300

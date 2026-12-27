@@ -20,13 +20,23 @@ final class RequestScope {
         active = null;
     }
 
+    private View attached;
+    private final View.OnAttachStateChangeListener listener = new View.OnAttachStateChangeListener() {
+        public void onViewAttachedToWindow(View v) {}
+        public void onViewDetachedFromWindow(View v) {
+            cancel();
+            finish();
+        }
+    };
+
+    // Both methods are called from the UI thread.
     void untilDetached(View view) {
-        view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            public void onViewAttachedToWindow(View v) {}
-            public void onViewDetachedFromWindow(View v) {
-                cancel();
-                v.removeOnAttachStateChangeListener(this);
-            }
-        });
+        attached = view;
+        view.addOnAttachStateChangeListener(listener);
+    }
+
+    void finish() {
+        if (attached != null) attached.removeOnAttachStateChangeListener(listener);
+        attached = null;
     }
 }
