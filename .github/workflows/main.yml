@@ -83,7 +83,7 @@ jobs:
                   minSdk = 29
                   targetSdk = 35
                   versionCode = buildNumber
-                  versionName = "3.0.$buildNumber"
+                  versionName = "4.0.$buildNumber"
               }
               signingConfigs {
                   create("release") {
@@ -121,7 +121,8 @@ jobs:
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
                   <activity
                       android:name=".MainActivity"
-                      android:exported="true">
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -142,25 +143,35 @@ jobs:
           package com.dcard.probe;
 
           import android.app.Activity;
-          import android.content.ClipData;
-          import android.content.ClipboardManager;
-          import android.content.Context;
+          import android.graphics.Bitmap;
+          import android.net.Uri;
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
-          import android.text.InputType;
+          import android.util.Base64;
+          import android.view.ViewGroup;
+          import android.webkit.CookieManager;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
           import android.widget.Button;
-          import android.widget.EditText;
           import android.widget.LinearLayout;
-          import android.widget.ScrollView;
           import android.widget.TextView;
 
-          import java.util.Collections;
+          import org.json.JSONObject;
+
+          import java.net.URLEncoder;
+          import java.nio.charset.StandardCharsets;
+          import java.security.MessageDigest;
+          import java.security.SecureRandom;
+          import java.util.UUID;
           import java.util.concurrent.TimeUnit;
 
+          import okhttp3.MediaType;
           import okhttp3.OkHttpClient;
-          import okhttp3.Protocol;
           import okhttp3.Request;
+          import okhttp3.RequestBody;
           import okhttp3.Response;
 
           public class MainActivity extends Activity {
@@ -168,115 +179,194 @@ jobs:
               private static final String UA = "Dcard-X-Android/8.249.1; DcardWebView; "
                       + "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) "
                       + "Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36 Mobile";
-
-              private static final String DEFAULT_URL = "https://www.dcard.tw/v2/forums/funny";
-              private static final String[] BATCH = {
-                      "https://www.dcard.tw/v2/forums/funny",
-                      "https://www.dcard.tw/v2/forums/funny/posts?limit=3",
-                      "https://www.dcard.tw/v2/search/all?q=dcard",
-                      "https://www.dcard.tw/v2/posts/1"
-              };
+              private static final String CLIENT_ID = "d3044064-d936-4fd9-ba91-86153a845d1f";
+              private static final String BASIC = "Basic ZDMwNDQwNjQtZDkzNi00ZmQ5LWJhOTEtODYxNTNhODQ1ZDFmOnV4Z2lZRHRuS1pUU0hSVmJVbVhjd0pOTHhYQmdURCsxQkxjRktiUU5aYjg9";
+              private static final String SCOPES = "message message:group message:write message:private member member:write photo email email:write friend friend:write forum forum:write forum:subscribe forum:filter comment:write like match match:write notification report collection collection:write device device:write post post:write post:subscribe poll:write facebook persona persona:write phone phone:write phone:validate config:write config token:revoke facebook:validated admission:filled idcard:filled alumni:filled diploma:filled profile:filled university:filled nidcard:filled profile:validated university:validated nidcard:validated identity:filled identity:validated freshmen:upgraded freshmen:staled intro:filled intro:validated email:validated persona:subscribe idcard topic topic:subscribe feed:subscribe reaction downvote loginVerification loginVerification:verify graduate:queued graduate:accepted petition:signup creator zendesk:write jot:write jot:subscribe jot:react purchase blockingList blockingList:write filterKeyword filterKeyword:write";
 
               private final Handler ui = new Handler(Looper.getMainLooper());
-              private TextView out;
-              private Button run;
-              private Button batch;
-              private EditText input;
+              private WebView web;
+              private TextView status;
+              private OkHttpClient client;
+
+              private String verifier;
+              private String state;
+              private boolean exchanged;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
-                  int pad = (int) (14 * getResources().getDisplayMetrics().density);
-                  root.setPadding(pad, pad, pad, pad);
 
-                  TextView title = new TextView(this);
-                  title.setText("Dcard probe v3 (OkHttp 5.4.0)\nUA (no Approov-Token, no Bearer):\n" + UA);
-                  title.setTextSize(12);
-                  root.addView(title);
+                  status = new TextView(this);
+                  status.setTextSize(11);
+                  status.setTextIsSelectable(true);
+                  status.setText("init...");
+                  root.addView(status, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-                  input = new EditText(this);
-                  input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-                  input.setText(DEFAULT_URL);
-                  input.setTextSize(12);
-                  root.addView(input);
+                  Button relogin = new Button(this);
+                  relogin.setText("重新登录");
+                  root.addView(relogin);
 
-                  run = new Button(this);
-                  run.setText("测试这个 URL");
-                  root.addView(run);
+                  web = new WebView(this);
+                  root.addView(web, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-                  batch = new Button(this);
-                  batch.setText("批量预设");
-                  root.addView(batch);
+                  setContentView(root);
 
-                  Button copy = new Button(this);
-                  copy.setText("复制结果");
-                  root.addView(copy);
+                  client = new OkHttpClient.Builder()
+                          .connectTimeout(10, TimeUnit.SECONDS)
+                          .readTimeout(15, TimeUnit.SECONDS)
+                          .build();
 
-                  out = new TextView(this);
-                  out.setTextSize(11);
-                  out.setTextIsSelectable(true);
-                  out.setText("(点击开始)");
-                  root.addView(out);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setUserAgentString(UA);
+                  CookieManager.getInstance().setAcceptCookie(true);
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
 
-                  ScrollView sv = new ScrollView(this);
-                  sv.addView(root);
-                  setContentView(sv);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          if (handleCallback(request.getUrl().toString())) return true;
+                          return super.shouldOverrideUrlLoading(view, request);
+                      }
 
-                  run.setOnClickListener(v -> launch(new String[]{input.getText().toString().trim()}));
-                  batch.setOnClickListener(v -> launch(BATCH));
-
-                  copy.setOnClickListener(v -> {
-                      ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                      cm.setPrimaryClip(ClipData.newPlainText("dcard-probe", out.getText()));
+                      @Override
+                      public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                          handleCallback(url);
+                      }
                   });
+
+                  relogin.setOnClickListener(v -> startLogin());
+                  startLogin();
               }
 
-              private void launch(String[] urls) {
-                  run.setEnabled(false);
-                  batch.setEnabled(false);
-                  out.setText("running...");
+              private void startLogin() {
+                  try {
+                      byte[] raw = new byte[64];
+                      new SecureRandom().nextBytes(raw);
+                      verifier = Base64.encodeToString(raw,
+                              Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+                      byte[] digest = MessageDigest.getInstance("SHA-256")
+                              .digest(verifier.getBytes(StandardCharsets.UTF_8));
+                      String challenge = Base64.encodeToString(digest,
+                              Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+                      state = UUID.randomUUID().toString();
+                      String deviceId = UUID.randomUUID().toString();
+                      exchanged = false;
+                      String url = "https://id.dcard.tw/native/authorize"
+                              + "?client_id=" + enc(CLIENT_ID)
+                              + "&code_challenge=" + enc(challenge)
+                              + "&device_id=" + enc(deviceId)
+                              + "&mode=login"
+                              + "&platform=android"
+                              + "&region=TW"
+                              + "&scope=" + enc(SCOPES)
+                              + "&state=" + enc(state)
+                              + "&ui_locales=zh-TW"
+                              + "&appsflyer_id=probe";
+                      setStatus("loading authorize...\n" + url);
+                      web.loadUrl(url);
+                  } catch (Throwable t) {
+                      setStatus("[ERR] startLogin: " + t);
+                  }
+              }
+
+              private boolean handleCallback(String url) {
+                  if (url == null || !url.contains("native/callback")) return false;
+                  Uri u = Uri.parse(url);
+                  String code = u.getQueryParameter("code");
+                  String err = u.getQueryParameter("error");
+                  String redirect = u.buildUpon().clearQuery().build().toString();
+                  if (code == null || exchanged) {
+                      setStatus("callback without code\nerror=" + err + "\n" + url);
+                      return true;
+                  }
+                  exchanged = true;
+                  setStatus("callback ok\nredirect_uri=" + redirect + "\nexchanging code...");
+                  exchange(code, redirect);
+                  return true;
+              }
+
+              private void exchange(String code, String redirect) {
                   new Thread(() -> {
-                      StringBuilder sb = new StringBuilder();
-                      OkHttpClient h2 = new OkHttpClient.Builder()
-                              .connectTimeout(8, TimeUnit.SECONDS)
-                              .readTimeout(8, TimeUnit.SECONDS)
-                              .build();
-                      OkHttpClient h1 = h2.newBuilder()
-                              .protocols(Collections.singletonList(Protocol.HTTP_1_1))
-                              .build();
-                      for (String u : urls) {
-                          if (u == null || u.isEmpty()) continue;
-                          sb.append(probe(h2, u, "default")).append("\n");
-                          sb.append(probe(h1, u, "h1only")).append("\n\n");
+                      try {
+                          MediaType JSON = MediaType.get("application/json; charset=utf-8");
+                          String json = "{\"grant_type\":\"authorization_code\""
+                                  + ",\"code\":" + JSONObject.quote(code)
+                                  + ",\"code_verifier\":" + JSONObject.quote(verifier)
+                                  + ",\"redirect_uri\":" + JSONObject.quote(redirect) + "}";
+                          Request req = new Request.Builder()
+                                  .url("https://www.dcard.tw/v2/oauth2/token")
+                                  .header("Authorization", BASIC)
+                                  .header("User-Agent", UA)
+                                  .header("Accept", "application/json")
+                                  .post(RequestBody.create(json, JSON))
+                                  .build();
+                          try (Response resp = client.newCall(req).execute()) {
+                              String body = resp.body() == null ? "" : resp.body().string();
+                              StringBuilder sb = new StringBuilder();
+                              sb.append("TOKEN [").append(resp.code())
+                                      .append("] proto=").append(resp.protocol());
+                              if (resp.code() == 200) {
+                                  JSONObject o = new JSONObject(body);
+                                  String token = o.optString("access_token", "");
+                                  sb.append("\naccess_token_len=").append(token.length())
+                                          .append(" token_type=").append(o.optString("token_type", ""))
+                                          .append(" expires_in=").append(o.optString("expires_in", ""));
+                                  setStatus(sb.toString());
+                                  if (!token.isEmpty()) testComments(token);
+                              } else {
+                                  sb.append("\n").append(cut(body, 600));
+                                  setStatus(sb.toString());
+                              }
+                          }
+                      } catch (Throwable t) {
+                          setStatus("[ERR] exchange: " + t);
                       }
-                      String text = sb.toString();
-                      ui.post(() -> {
-                          out.setText(text);
-                          run.setEnabled(true);
-                          batch.setEnabled(true);
-                      });
                   }).start();
               }
 
-              private String probe(OkHttpClient client, String url, String tag) {
-                  try {
-                      Request req = new Request.Builder()
-                              .url(url)
-                              .header("User-Agent", UA)
-                              .header("Accept", "application/json")
-                              .header("Accept-Language", "zh-TW")
-                              .build();
-                      try (Response resp = client.newCall(req).execute()) {
-                          String body = resp.body() == null ? "" : resp.body().string();
-                          if (body.length() > 400) body = body.substring(0, 400);
-                          body = body.replace("\n", " ");
-                          return tag + " [" + resp.code() + "] proto=" + resp.protocol()
-                                  + " " + url + "\n" + body;
+              private void testComments(String token) {
+                  new Thread(() -> {
+                      try {
+                          Request req = new Request.Builder()
+                                  .url("https://www.dcard.tw/v2/posts/262646906/comments")
+                                  .header("User-Agent", UA)
+                                  .header("Accept", "application/json")
+                                  .header("Authorization", "Bearer " + token)
+                                  .build();
+                          try (Response resp = client.newCall(req).execute()) {
+                              String body = resp.body() == null ? "" : resp.body().string();
+                              appendStatus("\n\nCOMMENTS [" + resp.code() + "] proto="
+                                      + resp.protocol() + "\n" + cut(body, 400));
+                          }
+                      } catch (Throwable t) {
+                          appendStatus("\n[ERR] comments: " + t);
                       }
+                  }).start();
+              }
+
+              private void setStatus(String s) {
+                  ui.post(() -> status.setText(s));
+              }
+
+              private void appendStatus(String s) {
+                  ui.post(() -> status.setText(status.getText() + s));
+              }
+
+              private static String cut(String s, int n) {
+                  return s.length() <= n ? s : s.substring(0, n);
+              }
+
+              private static String enc(String s) {
+                  try {
+                      return URLEncoder.encode(s, "UTF-8").replace("+", "%20");
                   } catch (Throwable t) {
-                      return tag + " [ERR] " + url + "\n" + t;
+                      return s;
                   }
               }
           }
