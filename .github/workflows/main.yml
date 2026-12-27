@@ -83,7 +83,7 @@ jobs:
                   minSdk = 29
                   targetSdk = 35
                   versionCode = buildNumber
-                  versionName = "1.0.$buildNumber"
+                  versionName = "2.0.$buildNumber"
               }
               signingConfigs {
                   create("release") {
@@ -145,6 +145,7 @@ jobs:
           import android.app.Activity;
           import android.content.SharedPreferences;
           import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
           import android.net.Uri;
           import android.os.Bundle;
           import android.os.Handler;
@@ -162,6 +163,7 @@ jobs:
           import android.widget.Button;
           import android.widget.EditText;
           import android.widget.FrameLayout;
+          import android.widget.ImageView;
           import android.widget.LinearLayout;
           import android.widget.ScrollView;
           import android.widget.TextView;
@@ -529,62 +531,102 @@ jobs:
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
                   root.addView(makeHeader(name + " #" + alias, true));
-                  final TextView loading = new TextView(this);
-                  loading.setText("加载中...");
-                  loading.setPadding(dp(12), dp(12), dp(12), dp(12));
-                  root.addView(loading);
+
+                  final ScrollView sv = new ScrollView(this);
+                  final LinearLayout wrap = new LinearLayout(this);
+                  wrap.setOrientation(LinearLayout.VERTICAL);
+                  final LinearLayout list = new LinearLayout(this);
+                  list.setOrientation(LinearLayout.VERTICAL);
+                  final Button more = new Button(this);
+                  more.setText("加载中...");
+                  wrap.addView(list);
+                  wrap.addView(more);
+                  sv.addView(wrap);
+                  root.addView(sv, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  final long[] lastId = {0};
+                  final boolean[] busy = {false};
+                  final boolean[] done = {false};
+
+                  more.setOnClickListener(v -> loadPostsInto(alias, list, more, lastId, busy, done));
+                  sv.setOnScrollChangeListener((v, scrollX, scrollY, oldX, oldY) -> {
+                      if (v.getChildCount() > 0
+                              && scrollY + v.getHeight() >= v.getChildAt(0).getHeight() - 300) {
+                          loadPostsInto(alias, list, more, lastId, busy, done);
+                      }
+                  });
+
                   content.removeAllViews();
                   content.addView(root);
 
+                  loadPostsInto(alias, list, more, lastId, busy, done);
+              }
+
+              private void loadPostsInto(final String alias, final LinearLayout list, final Button more,
+                                         final long[] lastId, final boolean[] busy, final boolean[] done) {
+                  if (busy[0] || done[0]) return;
+                  busy[0] = true;
+                  more.setText("加载中...");
                   new Thread(() -> {
                       try {
-                          String body = apiGet("v2/forums/" + alias + "/posts?limit=20");
-                          JSONArray arr = new JSONArray(body);
+                          String path = "v2/forums/" + alias + "/posts?limit=20"
+                                  + (lastId[0] > 0 ? "&before=" + lastId[0] : "");
+                          JSONArray arr = new JSONArray(apiGet(path));
                           ui.post(() -> {
-                              root.removeView(loading);
-                              ScrollView sv = new ScrollView(this);
-                              LinearLayout list = new LinearLayout(this);
-                              list.setOrientation(LinearLayout.VERTICAL);
                               for (int i = 0; i < arr.length(); i++) {
                                   JSONObject p = arr.optJSONObject(i);
                                   if (p == null) continue;
-                                  final long id = p.optLong("id", 0);
-                                  LinearLayout row = new LinearLayout(this);
-                                  row.setOrientation(LinearLayout.VERTICAL);
-                                  row.setPadding(dp(12), dp(10), dp(12), dp(10));
-                                  TextView t = new TextView(this);
-                                  t.setText(p.optString("title", ""));
-                                  t.setTextSize(16);
-                                  row.addView(t);
-                                  String excerpt = p.optString("excerpt", "");
-                                  if (!excerpt.isEmpty()) {
-                                      TextView e = new TextView(this);
-                                      e.setText(excerpt);
-                                      e.setTextSize(13);
-                                      e.setMaxLines(2);
-                                      row.addView(e);
-                                  }
-                                  TextView m = new TextView(this);
-                                  m.setText("♥ " + p.optInt("likeCount", 0)
-                                          + "  💬 " + p.optInt("commentCount", 0)
-                                          + "  " + fmtTime(p.optString("createdAt", "")));
-                                  m.setTextSize(11);
-                                  row.addView(m);
-                                  row.setOnClickListener(v -> openPost(id));
-                                  list.addView(row);
+                                  long id = p.optLong("id", 0);
+                                  if (id > 0) lastId[0] = id;
+                                  list.addView(postRow(p, id));
                                   View d = new View(this);
                                   d.setBackgroundColor(0xFFEEEEEE);
                                   list.addView(d, new LinearLayout.LayoutParams(
                                           ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
                               }
-                              sv.addView(list);
-                              root.addView(sv, new LinearLayout.LayoutParams(
-                                      ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                              if (arr.length() < 20) {
+                                  done[0] = true;
+                                  more.setText("没有更多了");
+                                  more.setEnabled(false);
+                              } else {
+                                  more.setText("加载更多");
+                              }
+                              busy[0] = false;
                           });
                       } catch (Throwable t) {
-                          ui.post(() -> loading.setText("加载失败: " + t));
+                          ui.post(() -> {
+                              busy[0] = false;
+                              more.setText("加载失败，点此重试");
+                          });
                       }
                   }).start();
+              }
+
+              private LinearLayout postRow(JSONObject p, final long id) {
+                  LinearLayout row = new LinearLayout(this);
+                  row.setOrientation(LinearLayout.VERTICAL);
+                  row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                  TextView t = new TextView(this);
+                  t.setText(p.optString("title", ""));
+                  t.setTextSize(16);
+                  row.addView(t);
+                  String excerpt = p.optString("excerpt", "");
+                  if (!excerpt.isEmpty()) {
+                      TextView e = new TextView(this);
+                      e.setText(excerpt);
+                      e.setTextSize(13);
+                      e.setMaxLines(2);
+                      row.addView(e);
+                  }
+                  TextView m = new TextView(this);
+                  m.setText("♥ " + p.optInt("likeCount", 0)
+                          + "  💬 " + p.optInt("commentCount", 0)
+                          + "  " + fmtTime(p.optString("createdAt", "")));
+                  m.setTextSize(11);
+                  row.addView(m);
+                  row.setOnClickListener(v -> openPost(id));
+                  return row;
               }
 
               private void openPost(final long id) {
@@ -632,8 +674,10 @@ jobs:
                               TextView body = new TextView(this);
                               body.setText(p.optString("content", "（无正文）"));
                               body.setTextSize(15);
-                              body.setPadding(0, dp(12), 0, dp(12));
+                              body.setPadding(0, dp(12), 0, dp(6));
                               box.addView(body);
+
+                              addImages(p, box);
 
                               TextView ch = new TextView(this);
                               ch.setText("留言 (" + comments.length() + ")");
@@ -658,6 +702,59 @@ jobs:
                           });
                       } catch (Throwable t) {
                           ui.post(() -> loading.setText("加载失败: " + t));
+                      }
+                  }).start();
+              }
+
+              private void addImages(JSONObject p, LinearLayout box) {
+                  Object mm = p.opt("mediaMeta");
+                  if (mm instanceof JSONArray) {
+                      JSONArray arr = (JSONArray) mm;
+                      for (int i = 0; i < arr.length(); i++) {
+                          addImage(arr.optJSONObject(i), box);
+                      }
+                  } else if (mm instanceof JSONObject) {
+                      addImage((JSONObject) mm, box);
+                  }
+              }
+
+              private void addImage(JSONObject m, LinearLayout box) {
+                  if (m == null) return;
+                  String url = m.optString("normalizedUrl", "");
+                  if (url.isEmpty()) url = m.optString("url", "");
+                  if (url.isEmpty()) url = m.optString("thumbnail", "");
+                  if (url.isEmpty()) return;
+                  ImageView iv = new ImageView(this);
+                  iv.setAdjustViewBounds(true);
+                  iv.setLayoutParams(new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  iv.setPadding(0, dp(6), 0, dp(6));
+                  box.addView(iv);
+                  loadImage(url, iv);
+              }
+
+              private void loadImage(final String url, final ImageView iv) {
+                  new Thread(() -> {
+                      try {
+                          Request req = new Request.Builder()
+                                  .url(url)
+                                  .header("User-Agent", UA)
+                                  .header("Referer", "https://www.dcard.tw/")
+                                  .build();
+                          try (Response r = client.newCall(req).execute()) {
+                              if (r.code() != 200 || r.body() == null) return;
+                              byte[] data = r.body().bytes();
+                              BitmapFactory.Options o = new BitmapFactory.Options();
+                              o.inJustDecodeBounds = true;
+                              BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                              int sample = 1;
+                              while (o.outWidth / sample > 1080) sample *= 2;
+                              o.inJustDecodeBounds = false;
+                              o.inSampleSize = sample;
+                              Bitmap bmp = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                              if (bmp != null) ui.post(() -> iv.setImageBitmap(bmp));
+                          }
+                      } catch (Throwable ignored) {
                       }
                   }).start();
               }
