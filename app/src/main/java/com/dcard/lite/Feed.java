@@ -1,0 +1,154 @@
+package com.dcard.lite;
+
+import android.view.*;
+import android.widget.*;
+import androidx.recyclerview.widget.*;
+import org.json.*;
+import java.util.ArrayList;
+import java.util.function.Consumer;
+
+final class Feed extends RecyclerView.Adapter<Feed.Row> {
+    private final MainActivity host;
+    private final ArrayList<JSONObject> posts = new ArrayList<>();
+    private final RecyclerView view;
+    private final String alias;
+    private String query, cursor = "", status = "加载更多";
+    private boolean popular, busy, done, failed;
+    private int generation;
+    private final Consumer<Long> open;
+    private final Session session;
+
+    Feed(MainActivity host, LinearLayout root, String alias, Session session, Consumer<Long> open) {
+        this.host = host;
+        this.alias = alias;
+        this.session = session;
+        this.open = open;
+        view = new RecyclerView(host);
+        view.setLayoutManager(new LinearLayoutManager(host));
+        view.setAdapter(this);
+        view.setItemAnimator(null);
+        root.addView(view, new LinearLayout.LayoutParams(-1, 0, 1f));
+    }
+
+    void reset(String q, boolean hot) {
+        generation++;
+        posts.clear();
+        query = q;
+        cursor = "";
+        popular = hot;
+        busy = done = failed = false;
+        status = "加载更多";
+        notifyDataSetChanged();
+        view.scrollToPosition(0);
+        load();
+    }
+
+    private void load() {
+        if (busy || done || !view.isAttachedToWindow()) return;
+        busy = true;
+        failed = false;
+        status = "加载中…";
+        notifyItemChanged(posts.size());
+        final int ticket = generation;
+        final String previous = cursor;
+        final String path = alias == null
+                ? "v2/search/all?country=TW&field=all&highlight=true&nsfw=true&platform=android&sort=relevance&since=0&query="
+                    + MainActivity.enc(query) + (cursor.isEmpty() ? "" : "&nextKey=" + MainActivity.enc(cursor))
+                : "v2/forums/" + MainActivity.enc(alias) + "/posts?limit=20&popular=" + popular
+                    + (cursor.isEmpty() ? "" : "&before=" + cursor);
+        host.io.execute(() -> {
+            try {
+                String json = session.get(path);
+                ArrayList<JSONObject> page = new ArrayList<>();
+                JSONObject result = alias == null ? new JSONObject(json) : null;
+                JSONArray array = result == null ? new JSONArray(json) : result.optJSONArray("items");
+                if (array == null) throw new IllegalArgumentException();
+                for (int i=0; i<array.length(); i++) {
+                    JSONObject p = array.optJSONObject(i);
+                    if (result != null && p != null) {
+                        JSONObject hit = p.optJSONObject("searchPost");
+                        p = hit == null ? null : hit.optJSONObject("post");
+                    }
+                    if (p == null || p.optLong("id") <= 0) continue;
+                    JSONObject small = new JSONObject();
+                    for (String key : FIELDS) small.put(key, p.opt(key));
+                    page.add(small);
+                }
+                String next = result != null ? (result.isNull("nextKey") ? "" : result.optString("nextKey"))
+                        : array.length()<20 || page.isEmpty() ? "" : page.get(page.size()-1).getString("id");
+                host.runOnUiThread(() -> {
+                    if (generation != ticket || host.isDestroyed()) return;
+                    busy = false;
+                    int start = posts.size();
+                    posts.addAll(page);
+                    cursor = next;
+                    done = cursor.isEmpty() || cursor.equals(previous);
+                    status = done ? (posts.isEmpty() ? "没有结果" : "没有更多了") : "加载更多";
+                    if (!page.isEmpty()) notifyItemRangeInserted(start, page.size());
+                    notifyItemChanged(posts.size());
+                });
+            } catch (Exception e) {
+                host.runOnUiThread(() -> {
+                    if (generation != ticket || host.isDestroyed()) return;
+                    busy = false;
+                    failed = true;
+                    status = "加载失败，点此重试";
+                    notifyItemChanged(posts.size());
+                });
+            }
+        });
+    }
+
+    private static final String[] FIELDS = {"id","title","excerpt","forumName","likeCount","commentCount","createdAt"};
+    @Override public int getItemCount() { return posts.size()+1; }
+    @Override public int getItemViewType(int i) { return i == posts.size() ? 1 : 0; }
+    @Override public Row onCreateViewHolder(ViewGroup parent, int type) {
+        return new Row(host, type);
+    }
+    @Override public void onBindViewHolder(Row r, int i) {
+        if (i == posts.size()) {
+            r.title.setText(status);
+            r.itemView.setOnClickListener(v -> load());
+            if (!done && !busy && !failed) view.post(this::load);
+            return;
+        }
+        JSONObject p = posts.get(i);
+        String title = p.optString("title"), excerpt = p.optString("excerpt"), forum = p.optString("forumName");
+        r.title.setText(title);
+        r.excerpt.setText(excerpt);
+        r.excerpt.setVisibility(excerpt.isEmpty() ? View.GONE : View.VISIBLE);
+        r.meta.setText((forum.isEmpty() ? "" : forum + " · ") + "♥ " + p.optInt("likeCount")
+                + "   💬 " + p.optInt("commentCount") + "   " + MainActivity.fmtTime(p.optString("createdAt")));
+        r.itemView.setOnClickListener(v -> open.accept(p.optLong("id")));
+        r.itemView.setOnLongClickListener(v -> {
+            host.showCopyDialog(title + (excerpt.isEmpty() ? "" : "\n" + excerpt));
+            return true;
+        });
+    }
+
+    static final class Row extends RecyclerView.ViewHolder {
+        final TextView title, excerpt, meta;
+        Row(MainActivity a, int type) {
+            super(a.card());
+            LinearLayout box = (LinearLayout)itemView;
+            RecyclerView.LayoutParams lp = new RecyclerView.LayoutParams(-1,-2);
+            lp.setMargins(a.dp(12),a.dp(6),a.dp(12),a.dp(6));
+            box.setLayoutParams(lp);
+            title = label(box, type==0 ? 16 : 13, type==0 ? 0xff1a1d21 : 0xff1f6feb);
+            if (type == 1) title.setGravity(Gravity.CENTER);
+            else title.setTypeface(null, android.graphics.Typeface.BOLD);
+            excerpt = type == 0 ? label(box,13,0xff5f6672) : null;
+            meta = type == 0 ? label(box,11,0xff5f6672) : null;
+        }
+        TextView label(LinearLayout box, int size, int color) {
+            TextView t = new TextView(box.getContext());
+            t.setTextColor(color);
+            t.setTextSize(size);
+            t.setMaxLines(2);
+            t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            t.setPadding(0,6,0,6);
+            box.addView(t);
+            return t;
+        }
+    }
+}
