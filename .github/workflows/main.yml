@@ -728,42 +728,109 @@ jobs:
 
               private void addImage(JSONObject m, LinearLayout box) {
                   if (m == null) return;
-                  String url = m.optString("normalizedUrl", "");
-                  if (url.isEmpty()) url = m.optString("url", "");
-                  if (url.isEmpty()) url = m.optString("thumbnail", "");
-                  if (url.isEmpty()) return;
+                  String type = m.optString("type", "");
+                  if (!type.isEmpty() && !type.startsWith("image/")) return;
+                  java.util.ArrayList<String> cands = new java.util.ArrayList<>();
+                  String norm = absUrl(m.optString("normalizedUrl", ""));
+                  String orig = absUrl(m.optString("url", ""));
+                  String thumb = absUrl(m.optString("thumbnail", ""));
+                  if (!norm.isEmpty()) {
+                      String base = norm.endsWith("/") ? norm.substring(0, norm.length() - 1) : norm;
+                      String last = base.substring(base.lastIndexOf('/') + 1);
+                      if (last.indexOf('.') >= 0) {
+                          cands.add(base);
+                      } else {
+                          cands.add(base + "/1280.webp");
+                          cands.add(base + "/full.webp");
+                          cands.add(base);
+                      }
+                  }
+                  if (!orig.isEmpty()) cands.add(orig);
+                  if (!thumb.isEmpty()) cands.add(thumb);
+                  if (cands.isEmpty()) return;
                   ImageView iv = new ImageView(this);
                   iv.setAdjustViewBounds(true);
                   iv.setLayoutParams(new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                   iv.setPadding(0, dp(6), 0, dp(6));
+                  TextView err = new TextView(this);
+                  err.setTextSize(11);
+                  err.setPadding(0, 0, 0, dp(6));
+                  err.setVisibility(View.GONE);
                   box.addView(iv);
-                  loadImage(url, iv);
+                  box.addView(err);
+                  final String dbg = "type=" + type
+                          + " · norm=" + cut(m.optString("normalizedUrl", ""), 80)
+                          + " · url=" + cut(m.optString("url", ""), 60)
+                          + " · thumb=" + cut(m.optString("thumbnail", ""), 60);
+                  loadImage(cands, iv, err, dbg);
               }
 
-              private void loadImage(final String url, final ImageView iv) {
+              private static String absUrl(String u) {
+                  if (u == null) return "";
+                  u = u.trim();
+                  if (u.isEmpty()) return "";
+                  if (u.startsWith("http://") || u.startsWith("https://")) return u;
+                  if (u.startsWith("//")) return "https:" + u;
+                  if (u.startsWith("/")) return "https://www.dcard.tw" + u;
+                  int slash = u.indexOf('/');
+                  String head = slash < 0 ? u : u.substring(0, slash);
+                  if (head.indexOf('.') >= 0) return "https://" + u;
+                  return "https://www.dcard.tw/" + u;
+              }
+
+              private void loadImage(final java.util.List<String> cands, final ImageView iv,
+                                     final TextView err, final String dbg) {
                   new Thread(() -> {
-                      try {
-                          Request req = new Request.Builder()
-                                  .url(url)
-                                  .header("User-Agent", UA)
-                                  .header("Referer", "https://www.dcard.tw/")
-                                  .build();
-                          try (Response r = client.newCall(req).execute()) {
-                              if (r.code() != 200 || r.body() == null) return;
-                              byte[] data = r.body().bytes();
-                              BitmapFactory.Options o = new BitmapFactory.Options();
-                              o.inJustDecodeBounds = true;
-                              BitmapFactory.decodeByteArray(data, 0, data.length, o);
-                              int sample = 1;
-                              while (o.outWidth / sample > 1080) sample *= 2;
-                              o.inJustDecodeBounds = false;
-                              o.inSampleSize = sample;
-                              Bitmap bmp = BitmapFactory.decodeByteArray(data, 0, data.length, o);
-                              if (bmp != null) ui.post(() -> iv.setImageBitmap(bmp));
+                      StringBuilder log = new StringBuilder();
+                      for (String url : cands) {
+                          String res;
+                          try {
+                              Request req = new Request.Builder()
+                                      .url(url)
+                                      .header("User-Agent", UA)
+                                      .build();
+                              try (Response r = client.newCall(req).execute()) {
+                                  int code = r.code();
+                                  String ct = r.header("Content-Type", "");
+                                  byte[] data = r.body() == null ? new byte[0] : r.body().bytes();
+                                  if (code == 200 && data.length > 0) {
+                                      BitmapFactory.Options o = new BitmapFactory.Options();
+                                      o.inJustDecodeBounds = true;
+                                      BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                                      int w = o.outWidth, h = o.outHeight;
+                                      int sample = 1;
+                                      while (w / sample > 1080) sample *= 2;
+                                      o.inJustDecodeBounds = false;
+                                      o.inSampleSize = sample;
+                                      Bitmap bmp = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+                                      if (bmp != null) {
+                                          Bitmap b = bmp;
+                                          ui.post(() -> {
+                                              iv.setImageBitmap(b);
+                                              err.setText("");
+                                              err.setVisibility(View.GONE);
+                                          });
+                                          return;
+                                      }
+                                      res = "HTTP 200 " + data.length + "B " + ct
+                                              + " decode=null (" + w + "x" + h + ")";
+                                  } else {
+                                      res = "HTTP " + code + " " + data.length + "B " + ct;
+                                  }
+                              }
+                          } catch (Throwable t) {
+                              res = t.getClass().getSimpleName() + ": " + t.getMessage();
                           }
-                      } catch (Throwable ignored) {
+                          log.append("· ").append(cut(url, 110)).append("\n  ")
+                                  .append(cut(String.valueOf(res), 120)).append("\n");
+                          if (log.length() > 700) break;
                       }
+                      String msg = "图片加载失败:\n" + cut(dbg, 240) + "\n" + log;
+                      ui.post(() -> {
+                          err.setText(msg);
+                          err.setVisibility(View.VISIBLE);
+                      });
                   }).start();
               }
 
