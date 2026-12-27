@@ -70,6 +70,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 
 import static com.dcard.lite.Session.*;
+import com.dcard.lite.LoginDiagnostic.Stage;
 import java.util.concurrent.*;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -107,6 +108,8 @@ public class MainActivity extends Activity {
     private FrameLayout content;
     private WebView web;
     private TextView loginStatus;
+    private final java.util.ArrayDeque<String> loginTrace = new java.util.ArrayDeque<>();
+    private boolean pageFailed;
     private String verifier;
     private String authState;
     private boolean exchanged;
@@ -126,6 +129,8 @@ public class MainActivity extends Activity {
         web.destroy();
         web = null;
         loginStatus = null;
+        loginTrace.clear();
+        authState = verifier = null;
     }
 
     @Override protected void onDestroy() {
@@ -375,11 +380,21 @@ public class MainActivity extends Activity {
         root.addView(loginStatus);
 
         TextView relogin = pillButton("重新登录", PRIMARY, 0xFFFFFFFF);
-        relogin.setOnClickListener(v -> startAuthorize());
+        relogin.setOnClickListener(v -> {
+            disposeWeb();
+            showLogin();
+        });
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.setMargins(0, dp(10), 0, dp(12));
-        root.addView(relogin, rlp);
+        LinearLayout actions = new LinearLayout(this);
+        actions.addView(relogin);
+        TextView copy = pillButton("复制登录诊断", PRIMARY_SOFT, PRIMARY);
+        LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(-2, -2);
+        copyParams.leftMargin = dp(10);
+        actions.addView(copy, copyParams);
+        copy.setOnClickListener(v -> copyText("Dcard Lite · 登录诊断\n" + String.join("\n", loginTrace)));
+        root.addView(actions, rlp);
 
         web = new WebView(this);
         web.setBackgroundColor(SURFACE);
@@ -399,54 +414,84 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(web, "native", Policy.ORIGINS,
                     (view, message, origin, main, proxy) -> {
-                if (web != view || !main || !Policy.trusted(origin.toString())) return;
+                if (web != view || exchanged || !main) return;
+                if (!Policy.trusted(origin.toString()) || !Policy.trusted(view.getUrl())) {
+                    report(Stage.ORIGIN);
+                    return;
+                }
                 try {
                     JSONObject o = new JSONObject(message.getData());
                     if (!"authorizationCode".equals(o.optString("type"))) return;
                     JSONObject p = o.getJSONObject("payload");
-                    accept(p.optString("code"), p.optString("state"), p.optString("redirect_uri"));
-                } catch (Exception invalid) { setLoginStatus("登录消息无效"); }
+                    report(Stage.BRIDGE);
+                    String state = p.isNull("state") ? "" : p.optString("state");
+                    String redirect = p.isNull("redirect_uri") ? "" : p.optString("redirect_uri");
+                    if (!Policy.bridgeState(authState, state, main)) { report(Stage.STATE); return; }
+                    if (p.isNull("code") || p.optString("code").trim().isEmpty()
+                            || !Policy.bridgeRedirect(redirect)) { report(Stage.INVALID); return; }
+                    if (state.isEmpty()) report(Stage.NO_STATE);
+                    exchangeOnce(p.getString("code"), redirect);
+                } catch (Exception invalid) { report(Stage.INVALID); }
             });
         }
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (view != web) return true;
-                if (!request.isForMainFrame()) return false;
-                return intercept(request.getUrl().toString());
+                return request.isForMainFrame() && intercept(request.getUrl().toString());
             }
             @Override public void onPageStarted(WebView view, String url, Bitmap icon) {
                 if (view != web || intercept(url)) view.stopLoading();
+            }
+            @Override public void onPageFinished(WebView view, String url) {
+                if (view == web && !exchanged && !pageFailed && Policy.loginPage(url))
+                    report(Stage.READY);
+            }
+            @Override public void onReceivedError(WebView view, WebResourceRequest request,
+                    android.webkit.WebResourceError error) {
+                if (view == web && request.isForMainFrame() && !exchanged && !pageFailed)
+                    report(Stage.WEB);
+            }
+            @Override public void onReceivedHttpError(WebView view, WebResourceRequest request,
+                    android.webkit.WebResourceResponse response) {
+                if (view == web && request.isForMainFrame() && !exchanged)
+                    showDiagnostic(LoginDiagnostic.label(Stage.WEB, response.getStatusCode()));
             }
         });
         startAuthorize();
     }
 
     private boolean intercept(String url) {
-        if (!Policy.trusted(url)) {
-            setLoginStatus("已阻止非受信任的跳转");
+        if (exchanged) return true;
+        if (!Policy.loginPage(url)) {
+            report(Stage.NAV);
             return true;
         }
         if (!Policy.callback(url)) return false;
         Uri u = Uri.parse(url);
-        if (u.getQueryParameters("state").size() == 1 && u.getQueryParameters("code").size() == 1)
-            accept(u.getQueryParameter("code"), u.getQueryParameter("state"),
-                    u.buildUpon().clearQuery().build().toString());
-        else setLoginStatus("登录回调缺少有效参数");
+        report(Stage.URL);
+        if (u.getQueryParameter("error") != null) { report(Stage.DENIED); return true; }
+        if (u.getQueryParameters("state").size() != 1 || u.getQueryParameters("code").size() != 1) {
+            report(Stage.INVALID);
+            return true;
+        }
+        String code = u.getQueryParameter("code");
+        String redirect = u.buildUpon().clearQuery().build().toString();
+        if (!Policy.valid(authState, u.getQueryParameter("state"), redirect, code)) {
+            report(Stage.STATE);
+            return true;
+        }
+        exchangeOnce(code, redirect);
         return true;
     }
 
-    private void accept(String code, String state, String redirect) {
+    private void exchangeOnce(String code, String redirect) {
         if (exchanged) return;
-        if (!Policy.valid(authState, state, redirect, code)) {
-            setLoginStatus("登录回调验证失败，请重新登录");
-            return;
-        }
         exchanged = true;
-        setLoginStatus("正在验证登录…");
+        report(Stage.EXCHANGE);
         Session owner = session;
         String proof = verifier;
         io.execute(() -> {
@@ -458,27 +503,36 @@ public class MainActivity extends Activity {
                     showMain();
                 });
             } catch (Exception error) {
+                String safe = LoginDiagnostic.failure(error);
                 ui.post(() -> {
-                    if (session == owner && !isDestroyed()) {
-                        String reason = error.getMessage();
-                        setLoginStatus(reason != null && (reason.startsWith("授权失败 HTTP") ||
-                                reason.equals("服务器未接受公开客户端")) ? reason : "登录失败，请检查网络或重新登录");
-                    }
+                    if (owner == session && !isDestroyed()) showDiagnostic(safe);
                 });
             }
         });
     }
 
-    private void setLoginStatus(String s) {
-        ui.post(() -> {
-            if (loginStatus != null) loginStatus.setText(s);
-        });
+    private void report(Stage stage) {
+        showDiagnostic(stage.text);
+    }
+
+    // Main-thread only. No URLs, exception text, token responses or WebView data.
+    private void showDiagnostic(String safe) {
+        if (loginStatus == null) return;
+        if (!safe.equals(loginTrace.peekLast())) {
+            if (loginTrace.size() >= 12) loginTrace.removeFirst();
+            loginTrace.addLast(safe);
+        }
+        pageFailed = !safe.equals(Stage.START.text) && !safe.equals(Stage.READY.text);
+        loginStatus.setText(safe);
     }
 
     private void startAuthorize() {
         if (web == null) return;
         session.close(false);
         session = new Session(vault);
+        loginTrace.clear();
+        report(Stage.PREPARE);
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) report(Stage.URL_ONLY);
         try {
             byte[] raw = new byte[64];
             new SecureRandom().nextBytes(raw);
@@ -494,18 +548,18 @@ public class MainActivity extends Activity {
             String url = "https://id.dcard.tw/native/authorize"
                     + "?client_id=" + enc(CLIENT_ID)
                     + "&code_challenge=" + enc(challenge)
-                    + "&code_challenge_method=S256"
                     + "&device_id=" + enc(deviceId)
                     + "&mode=login"
                     + "&platform=android"
                     + "&region=TW"
                     + "&scope=" + enc(SCOPES)
                     + "&state=" + enc(authState)
-                    + "&ui_locales=zh-TW";
-            setLoginStatus("请在下方登录");
+                    + "&ui_locales=zh-TW"
+                    + "&appsflyer_id=probe";
+            report(Stage.START);
             web.loadUrl(url);
         } catch (Exception t) {
-            setLoginStatus("[ERR] startAuthorize: " + t);
+            report(Stage.INIT);
         }
     }
 

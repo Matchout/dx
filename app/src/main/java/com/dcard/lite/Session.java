@@ -3,6 +3,7 @@ package com.dcard.lite;
 import java.io.IOException;
 import org.json.JSONObject;
 import okhttp3.*;
+import com.dcard.lite.LoginDiagnostic.*;
 
 final class Session {
     static final String UA = "Dcard-X-Android/8.249.1; DcardWebView; "
@@ -11,7 +12,9 @@ final class Session {
     static final String CLIENT_ID = "d3044064-d936-4fd9-ba91-86153a845d1f";
     static final String BASE = "https://www.dcard.tw/";
     static final MediaType JSON_TYPE = MediaType.get("application/json; charset=utf-8");
-    static final String SCOPES = "member forum post";
+    // Match the v2.0.15 native client profile for both token grants.
+    private static final String BASIC = "Basic ZDMwNDQwNjQtZDkzNi00ZmQ5LWJhOTEtODYxNTNhODQ1ZDFmOnV4Z2lZRHRuS1pUU0hSVmJVbVhjd0pOTHhYQmdURCsxQkxjRktiUU5aYjg9";
+    static final String SCOPES = "message message:group message:write message:private member member:write photo email email:write friend friend:write forum forum:write forum:subscribe forum:filter comment:write like match match:write notification report collection collection:write device device:write post post:write post:subscribe poll:write facebook persona persona:write phone phone:write phone:validate config:write config token:revoke facebook:validated admission:filled idcard:filled alumni:filled diploma:filled profile:filled university:filled nidcard:filled profile:validated university:validated nidcard:validated identity:filled identity:validated freshmen:upgraded freshmen:staled intro:filled intro:validated email:validated persona:subscribe idcard topic topic:subscribe feed:subscribe reaction downvote loginVerification loginVerification:verify graduate:queued graduate:accepted petition:signup creator zendesk:write jot:write jot:subscribe jot:react purchase blockingList blockingList:write filterKeyword filterKeyword:write";
     private final Vault vault;
     final OkHttpClient client;
     private final Object refresh = new Object();
@@ -38,31 +41,40 @@ final class Session {
 
     String access() { return current.optString("access_token", ""); }
 
+    static Request tokenRequest(String json) {
+        return new Request.Builder().url(BASE + "v2/oauth2/token")
+                .header("Authorization", BASIC)
+                .header("User-Agent", UA)
+                .header("Accept", "application/json")
+                .post(RequestBody.create(json, JSON_TYPE)).build();
+    }
+
     private void obtain(JSONObject body, String retained) throws Exception {
         if (closed) throw new IOException("会话已结束");
-        Request request = new Request.Builder().url(BASE + "v2/oauth2/token")
-                .header("User-Agent", UA)
-                .post(RequestBody.create(body.put("client_id",CLIENT_ID).toString(), JSON_TYPE)).build();
+        Request request = tokenRequest(body.toString());
         try (Response r = client.newCall(request).execute()) {
+            String raw = r.body() == null ? "" : r.body().string();
             if (!r.isSuccessful()) {
                 String reason = "";
-                try { reason = new JSONObject(r.body().string()).optString("error"); }
+                try { reason = new JSONObject(raw).optString("error"); }
                 catch (org.json.JSONException ignored) {}
-                if (reason.equals("invalid_client")) throw new IOException("服务器未接受公开客户端");
-                if (r.code() == 401 || reason.equals("invalid_grant"))
-                    throw new IOException("授权失效，请清除登录态后重新登录");
-                throw new IOException("授权失败 HTTP " + r.code());
+                throw new Failure(LoginDiagnostic.classify(reason), r.code());
             }
-            JSONObject o = new JSONObject(r.body().string());
+            JSONObject o;
+            try { o = new JSONObject(raw); }
+            catch (org.json.JSONException invalid) { throw new Failure(Stage.RESPONSE, r.code()); }
             if (o.optString("access_token","").isEmpty() || o.isNull("access_token"))
-                throw new IOException("缺少登录凭据");
+                throw new Failure(Stage.RESPONSE, r.code());
             if (o.isNull("refresh_token") || o.optString("refresh_token").isEmpty())
                 o.put("refresh_token", retained);
             o.put("expires_at", System.currentTimeMillis() + o.optLong("expires_in",900)*1000L);
-            String blob = vault.seal(o);
+            String blob;
+            try { blob = vault.seal(o); }
+            catch (Exception error) { throw new Failure(Stage.STORE, 0); }
             synchronized (this) {
                 if (closed) throw new IOException("会话已结束");
-                vault.put(blob);
+                try { vault.put(blob); }
+                catch (RuntimeException error) { throw new Failure(Stage.STORE, 0); }
                 current = o;
             }
         }

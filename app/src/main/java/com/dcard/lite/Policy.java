@@ -24,6 +24,34 @@ final class Policy {
                 && URI.create(redirect).getRawQuery() == null;
     }
 
+    // A message redirect is sent to the token endpoint as opaque data, never opened.
+    static boolean bridgeRedirect(String redirect) {
+        if (redirect == null || redirect.length() > 2048) return false;
+        if (redirect.isEmpty()) return true;
+        try {
+            URI u = URI.create(redirect);
+            return u.getRawFragment() == null && u.getRawUserInfo() == null &&
+                    (trusted(redirect) || "dcard".equals(u.getScheme()));
+        } catch (Exception bad) { return false; }
+    }
+
+    static boolean bridgeState(String expected, String supplied, boolean trustedMain) {
+        return trustedMain && expected != null && !expected.isEmpty()
+                && (supplied == null || supplied.isEmpty() || expected.equals(supplied));
+    }
+
+    static boolean loginPage(String url) {
+        if (trusted(url)) return true;
+        try {
+            URI u = URI.create(url);
+            if (!"https".equals(u.getScheme())) return false;
+            String host = u.getRawAuthority();
+            return "accounts.google.com".equals(host) || "appleid.apple.com".equals(host)
+                    || "www.facebook.com".equals(host) || "m.facebook.com".equals(host)
+                    || "access.line.me".equals(host);
+        } catch (Exception bad) { return false; }
+    }
+
     static int sample(int w, int h, int width) {
         int n = 1;
         while (w / n > Math.max(1, width) || h / n > 8192

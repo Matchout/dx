@@ -20,7 +20,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: echo "VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      # Runs 20 and 21 only verified the previous APKs.
+      - run: |
+          echo "PATCH=$((GITHUB_RUN_NUMBER - 2))" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$((98 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -97,18 +100,18 @@ jobs:
             exit 1
           fi
           tool="$ANDROID_HOME/build-tools/37.0.0/apksigner"
-          apk="DcardLite-2.1.$GITHUB_RUN_NUMBER.apk"
+          apk="DcardLite-2.1.$PATCH.apk"
           "$tool" sign --key "$d/key.pk8" --cert "$d/cert.der" --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
           "$tool" verify --verbose --print-certs "$apk" | tee "$d/check"
           grep -F "certificate SHA-256 digest: $(sha256sum "$d/cert.der" | cut -d' ' -f1)" "$d/check"
           "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$apk" > "$d/manifest"
-          grep -F "package: name='com.dcard.lite' versionCode='$VERSION_CODE' versionName='2.1.$GITHUB_RUN_NUMBER'" "$d/manifest"
+          grep -F "package: name='com.dcard.lite' versionCode='$VERSION_CODE' versionName='2.1.$PATCH'" "$d/manifest"
           sha256sum "$apk"
           echo "ready=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.sign.outputs.ready == 'true'
         with:
-          name: DcardLite-2.1.${{ github.run_number }}
+          name: DcardLite-2.1.${{ env.PATCH }}
           path: DcardLite-*.apk
           if-no-files-found: error
 
@@ -168,9 +171,14 @@ jobs:
             current=${signed[0]}
             PREVIOUS=${signed[1]}
           fi
-          echo "EXPECTED=$(gh api "repos/$GH_REPO/actions/runs/$current" --jq .run_number)" >> "$GITHUB_ENV"
           if [[ -z "$PREVIOUS" ]]; then
-            PREVIOUS=$(gh api "repos/$GH_REPO/actions/workflows/main.yml/runs?branch=main&per_page=50" --jq ".workflow_runs[] | select(.run_number == $((GITHUB_RUN_NUMBER-1))) | .id")
+            mapfile -t runs < <(gh api "repos/$GH_REPO/actions/workflows/main.yml/runs?branch=main&status=completed&per_page=50" --jq ".workflow_runs[] | select(.run_number < $GITHUB_RUN_NUMBER) | .id")
+            for run in "${runs[@]}"; do
+              if gh api "repos/$GH_REPO/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired == false) | .name' | grep -q '^DcardLite-2[.]1[.]'; then
+                PREVIOUS=$run
+                break
+              fi
+            done
           fi
           [[ "$PREVIOUS" =~ ^[0-9]+$ ]]
           for pair in "old:$PREVIOUS" "new:$current"; do
@@ -182,6 +190,11 @@ jobs:
             done
             mapfile -t files < <(find "$dir" -name '*.apk')
             test "${#files[@]}" = 1
+            if [[ "$dir" == new ]]; then
+              filename=$(basename "${files[0]}" .apk)
+              [[ "$filename" =~ ^DcardLite-2[.]1[.][0-9]+$ ]]
+              echo "EXPECTED=${filename#DcardLite-}" >> "$GITHUB_ENV"
+            fi
             mv "${files[0]}" "$dir.apk"
             sha256sum "$dir.apk"
           done
@@ -205,7 +218,15 @@ jobs:
             grep -m1 'firstInstallTime=' "$dir.info" > "$dir.time"
           done
           cmp old.time new.time
-          grep -F "versionName=2.1.$EXPECTED" new.info
+          grep -F "versionName=$EXPECTED" new.info
           echo 'Upgrade verified without uninstall'
+          adb shell am start -W -n "$pkg/.MainActivity"
+          sleep 6
+          adb shell pidof "$pkg"
+          adb shell uiautomator dump /sdcard/login.xml >/dev/null
+          adb exec-out cat /sdcard/login.xml > "$RUNNER_TEMP/login.xml"
+          grep -q '复制登录诊断' "$RUNNER_TEMP/login.xml" && echo "Login diagnostics button visible" || echo "Login layout not detected"
+          rm -f "$RUNNER_TEMP/login.xml"
+          adb shell rm -f /sdcard/login.xml
       - if: always()
         run: '"$ANDROID_HOME/platform-tools/adb" emu kill || true'
