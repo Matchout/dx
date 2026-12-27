@@ -1,6 +1,11 @@
 name: Build Dcard Lite
 on:
   workflow_dispatch:
+    inputs:
+      previous_run:
+        description: "Optional signed build run ID for emulator upgrade test"
+        required: false
+        type: string
   push:
     branches: [main]
     paths-ignore: ['**.md']
@@ -105,3 +110,78 @@ jobs:
           name: DcardLite-2.1.${{ github.run_number }}
           path: DcardLite-*.apk
           if-no-files-found: error
+
+  upgrade:
+    if: inputs.previous_run != '' || endsWith(github.event.head_commit.message, '[verify-upgrade]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PREVIOUS: ${{ inputs.previous_run }}
+    steps:
+      - name: Start Android emulator
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          sdkmanager --list > "$RUNNER_TEMP/sdk-list"
+          image="system-images;android-35;google_apis;x86_64"
+          for v in 37 37.0; do
+            if grep -Fq "system-images;android-$v;google_apis;x86_64" "$RUNNER_TEMP/sdk-list"; then
+              image="system-images;android-$v;google_apis;x86_64"
+              break
+            fi
+          done
+          echo "Testing on $image"
+          sdkmanager --install emulator platform-tools "$image"
+          echo no | avdmanager create avd -n upgrade -k "$image" --force
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" @upgrade -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          echo "EMU_PID=$!" >> "$GITHUB_ENV"
+      - name: Fetch both signed builds
+        run: |
+          set -euo pipefail
+          if [[ -z "$PREVIOUS" ]]; then
+            PREVIOUS=$(gh api "repos/$GH_REPO/actions/workflows/main.yml/runs?branch=main&per_page=50" --jq ".workflow_runs[] | select(.run_number == $((GITHUB_RUN_NUMBER-1))) | .id")
+          fi
+          [[ "$PREVIOUS" =~ ^[0-9]+$ ]]
+          for pair in "old:$PREVIOUS" "new:$GITHUB_RUN_ID"; do
+            dir=${pair%:*}
+            id=${pair#*:}
+            for i in {1..50}; do
+              if gh run download "$id" --pattern 'DcardLite-2.1.*' -D "$dir"; then break; fi
+              sleep 12
+            done
+            mapfile -t files < <(find "$dir" -name '*.apk')
+            test "${#files[@]}" = 1
+            mv "${files[0]}" "$dir.apk"
+            sha256sum "$dir.apk"
+          done
+      - name: Install first APK and update in place
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          for i in {1..120}; do
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]]; then break; fi
+            kill -0 "$EMU_PID" || { tail -60 "$RUNNER_TEMP/emulator.log"; exit 1; }
+            sleep 2
+          done
+          adb shell getprop ro.build.version.sdk
+          pkg=com.dcard.lite
+          for dir in old new; do
+            if [[ "$dir" == old ]]; then adb install old.apk; else adb install -r new.apk; fi
+            adb shell dumpsys package "$pkg" > "$dir.info"
+            grep -E 'versionCode=|versionName=|firstInstallTime=|lastUpdateTime=|userId=' "$dir.info"
+            grep -m1 'firstInstallTime=' "$dir.info" > "$dir.time"
+          done
+          cmp old.time new.time
+          grep -F "versionName=2.1.$GITHUB_RUN_NUMBER" new.info
+          echo 'Upgrade verified without uninstall'
+      - if: always()
+        run: '"$ANDROID_HOME/platform-tools/adb" emu kill || true'
