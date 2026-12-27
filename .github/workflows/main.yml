@@ -1,4 +1,4 @@
-name: Build Dcard Read Probe
+name: Build Dcard Lite
 
 on:
   workflow_dispatch:
@@ -39,14 +39,14 @@ jobs:
           fi
           ls -1 "$sdk/platforms" "$sdk/build-tools"
 
-      - name: Generate probe project
+      - name: Generate project
         shell: bash
         run: |
           set -euo pipefail
-          project_dir="$RUNNER_TEMP/dcard-probe"
+          project_dir="$RUNNER_TEMP/dcard-lite"
           mkdir -p "$project_dir"
           cd "$project_dir"
-          mkdir -p app/src/main/java/com/dcard/probe app/src/main/res/values
+          mkdir -p app/src/main/java/com/dcard/lite app/src/main/res/values
 
           cat > settings.gradle.kts << 'S_EOF'
           pluginManagement {
@@ -56,7 +56,7 @@ jobs:
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories { google(); mavenCentral() }
           }
-          rootProject.name = "DcardProbe"
+          rootProject.name = "DcardLite"
           include(":app")
           S_EOF
 
@@ -74,16 +74,16 @@ jobs:
 
           val buildNumber = providers.environmentVariable("VERSION_CODE").getOrElse("1").toInt()
           android {
-              namespace = "com.dcard.probe"
+              namespace = "com.dcard.lite"
               compileSdk = 37
               compileSdkMinor = 0
               buildToolsVersion = "37.0.0"
               defaultConfig {
-                  applicationId = "com.dcard.probe"
+                  applicationId = "com.dcard.lite"
                   minSdk = 29
                   targetSdk = 35
                   versionCode = buildNumber
-                  versionName = "5.0.$buildNumber"
+                  versionName = "1.0.$buildNumber"
               }
               signingConfigs {
                   create("release") {
@@ -115,7 +115,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
               <application
-                  android:label="Dcard Probe"
+                  android:label="Dcard Lite"
                   android:allowBackup="false"
                   android:supportsRtl="true"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -135,20 +135,23 @@ jobs:
           cat > app/src/main/res/values/strings.xml << 'ST_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <string name="app_name">Dcard Probe</string>
+              <string name="app_name">Dcard Lite</string>
           </resources>
           ST_EOF
 
-          cat > app/src/main/java/com/dcard/probe/MainActivity.java << 'J_EOF'
-          package com.dcard.probe;
+          cat > app/src/main/java/com/dcard/lite/MainActivity.java << 'J_EOF'
+          package com.dcard.lite;
 
           import android.app.Activity;
+          import android.content.SharedPreferences;
           import android.graphics.Bitmap;
           import android.net.Uri;
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
           import android.util.Base64;
+          import android.view.Gravity;
+          import android.view.View;
           import android.view.ViewGroup;
           import android.webkit.CookieManager;
           import android.webkit.JavascriptInterface;
@@ -157,15 +160,24 @@ jobs:
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
           import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
           import android.widget.LinearLayout;
+          import android.widget.ScrollView;
           import android.widget.TextView;
 
+          import org.json.JSONArray;
           import org.json.JSONObject;
 
           import java.net.URLEncoder;
           import java.nio.charset.StandardCharsets;
           import java.security.MessageDigest;
           import java.security.SecureRandom;
+          import java.time.Instant;
+          import java.time.ZoneId;
+          import java.time.format.DateTimeFormatter;
+          import java.util.ArrayDeque;
+          import java.util.Deque;
           import java.util.UUID;
           import java.util.concurrent.TimeUnit;
 
@@ -183,43 +195,83 @@ jobs:
               private static final String CLIENT_ID = "d3044064-d936-4fd9-ba91-86153a845d1f";
               private static final String BASIC = "Basic ZDMwNDQwNjQtZDkzNi00ZmQ5LWJhOTEtODYxNTNhODQ1ZDFmOnV4Z2lZRHRuS1pUU0hSVmJVbVhjd0pOTHhYQmdURCsxQkxjRktiUU5aYjg9";
               private static final String SCOPES = "message message:group message:write message:private member member:write photo email email:write friend friend:write forum forum:write forum:subscribe forum:filter comment:write like match match:write notification report collection collection:write device device:write post post:write post:subscribe poll:write facebook persona persona:write phone phone:write phone:validate config:write config token:revoke facebook:validated admission:filled idcard:filled alumni:filled diploma:filled profile:filled university:filled nidcard:filled profile:validated university:validated nidcard:validated identity:filled identity:validated freshmen:upgraded freshmen:staled intro:filled intro:validated email:validated persona:subscribe idcard topic topic:subscribe feed:subscribe reaction downvote loginVerification loginVerification:verify graduate:queued graduate:accepted petition:signup creator zendesk:write jot:write jot:subscribe jot:react purchase blockingList blockingList:write filterKeyword filterKeyword:write";
+              private static final String BASE = "https://www.dcard.tw/";
+              private static final MediaType JSON_TYPE = MediaType.get("application/json; charset=utf-8");
+              private static final String[][] FORUMS = {
+                      {"funny", "有趣"}, {"talk", "閒聊"}, {"sex", "西斯"}, {"marvel", "靈異"},
+                      {"food", "美食"}, {"travel", "旅遊"}, {"music", "音樂"}, {"movie", "電影"},
+                      {"game", "遊戲"}, {"sport", "運動"}, {"stock", "股票"}, {"work", "工作"},
+                      {"relationship", "感情"}, {"makeup", "美妝"}, {"hairdressing", "髮型"},
+                      {"studyabroad", "留學"}, {"pet", "寵物"}, {"girl", "女孩"}, {"boy", "男孩"}
+              };
 
               private final Handler ui = new Handler(Looper.getMainLooper());
-              private WebView web;
-              private TextView status;
-              private OkHttpClient client;
+              private final Deque<Runnable> nav = new ArrayDeque<>();
+              private final OkHttpClient client = new OkHttpClient.Builder()
+                      .connectTimeout(10, TimeUnit.SECONDS)
+                      .readTimeout(15, TimeUnit.SECONDS)
+                      .build();
 
+              private SharedPreferences prefs;
+              private FrameLayout content;
+              private WebView web;
+              private TextView loginStatus;
               private String verifier;
-              private String state;
+              private String authState;
               private boolean exchanged;
+              private String currentAlias = "";
+              private String currentName = "";
 
               @Override
-              protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  prefs = getSharedPreferences("dcard_lite", MODE_PRIVATE);
+                  content = new FrameLayout(this);
+                  setContentView(content);
+                  if (!prefs.getString("access_token", "").isEmpty()) {
+                      showMain();
+                  } else {
+                      showLogin();
+                  }
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (!nav.isEmpty()) {
+                      nav.pop().run();
+                      return;
+                  }
+                  super.onBackPressed();
+              }
+
+              private void goBack() {
+                  onBackPressed();
+              }
+
+              // ---------------- login ----------------
+
+              private void showLogin() {
+                  nav.clear();
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
 
-                  status = new TextView(this);
-                  status.setTextSize(11);
-                  status.setTextIsSelectable(true);
-                  status.setText("init...");
-                  root.addView(status, new LinearLayout.LayoutParams(
-                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  loginStatus = new TextView(this);
+                  loginStatus.setTextSize(11);
+                  loginStatus.setTextIsSelectable(true);
+                  loginStatus.setText("登录中...");
+                  root.addView(loginStatus);
 
                   Button relogin = new Button(this);
                   relogin.setText("重新登录");
+                  relogin.setOnClickListener(v -> startAuthorize());
                   root.addView(relogin);
 
                   web = new WebView(this);
                   root.addView(web, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-                  setContentView(root);
-
-                  client = new OkHttpClient.Builder()
-                          .connectTimeout(10, TimeUnit.SECONDS)
-                          .readTimeout(15, TimeUnit.SECONDS)
-                          .build();
+                  content.removeAllViews();
+                  content.addView(root);
 
                   WebSettings s = web.getSettings();
                   s.setJavaScriptEnabled(true);
@@ -227,9 +279,7 @@ jobs:
                   s.setUserAgentString(UA);
                   CookieManager.getInstance().setAcceptCookie(true);
                   CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
-
                   web.addJavascriptInterface(new NativeBridge(), "native");
-
                   web.setWebViewClient(new WebViewClient() {
                       @Override
                       public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -242,9 +292,7 @@ jobs:
                           handleCallback(url);
                       }
                   });
-
-                  relogin.setOnClickListener(v -> startLogin());
-                  startLogin();
+                  startAuthorize();
               }
 
               public class NativeBridge {
@@ -253,33 +301,30 @@ jobs:
                       try {
                           JSONObject o = new JSONObject(raw);
                           String type = o.optString("type", "");
-                          if (!"authorizationCode".equals(type)) {
-                              setStatus("bridge message: " + type);
-                              return;
-                          }
+                          if (!"authorizationCode".equals(type)) return;
                           JSONObject p = o.optJSONObject("payload");
-                          if (p == null) {
-                              setStatus("authorizationCode without payload");
-                              return;
-                          }
+                          if (p == null) return;
                           String code = p.optString("code", "");
                           String redirect = p.optString("redirect_uri", "");
                           String st = p.optString("state", "");
                           if (code.isEmpty() || exchanged) return;
-                          if (!st.isEmpty() && !st.equals(state)) {
-                              setStatus("state mismatch");
-                              return;
-                          }
+                          if (!st.isEmpty() && !st.equals(authState)) return;
                           exchanged = true;
-                          setStatus("bridge code ok\nredirect_uri=" + redirect + "\nexchanging...");
+                          setLoginStatus("bridge code ok\nexchanging...");
                           exchange(code, redirect);
                       } catch (Throwable t) {
-                          setStatus("[ERR] bridge: " + t);
+                          setLoginStatus("[ERR] bridge: " + t);
                       }
                   }
               }
 
-              private void startLogin() {
+              private void setLoginStatus(String s) {
+                  ui.post(() -> {
+                      if (loginStatus != null) loginStatus.setText(s);
+                  });
+              }
+
+              private void startAuthorize() {
                   try {
                       byte[] raw = new byte[64];
                       new SecureRandom().nextBytes(raw);
@@ -289,7 +334,7 @@ jobs:
                               .digest(verifier.getBytes(StandardCharsets.UTF_8));
                       String challenge = Base64.encodeToString(digest,
                               Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
-                      state = UUID.randomUUID().toString();
+                      authState = UUID.randomUUID().toString();
                       String deviceId = UUID.randomUUID().toString();
                       exchanged = false;
                       String url = "https://id.dcard.tw/native/authorize"
@@ -300,13 +345,13 @@ jobs:
                               + "&platform=android"
                               + "&region=TW"
                               + "&scope=" + enc(SCOPES)
-                              + "&state=" + enc(state)
+                              + "&state=" + enc(authState)
                               + "&ui_locales=zh-TW"
                               + "&appsflyer_id=probe";
-                      setStatus("loading authorize...\n" + url);
+                      setLoginStatus("loading authorize...");
                       web.loadUrl(url);
                   } catch (Throwable t) {
-                      setStatus("[ERR] startLogin: " + t);
+                      setLoginStatus("[ERR] startAuthorize: " + t);
                   }
               }
 
@@ -314,14 +359,10 @@ jobs:
                   if (url == null || !url.contains("native/callback")) return false;
                   Uri u = Uri.parse(url);
                   String code = u.getQueryParameter("code");
-                  String err = u.getQueryParameter("error");
                   String redirect = u.buildUpon().clearQuery().build().toString();
-                  if (code == null || exchanged) {
-                      setStatus("callback without code\nerror=" + err);
-                      return true;
-                  }
+                  if (code == null || exchanged) return true;
                   exchanged = true;
-                  setStatus("callback ok\nredirect_uri=" + redirect + "\nexchanging code...");
+                  setLoginStatus("callback ok\nexchanging...");
                   exchange(code, redirect);
                   return true;
               }
@@ -329,68 +370,322 @@ jobs:
               private void exchange(String code, String redirect) {
                   new Thread(() -> {
                       try {
-                          MediaType JSON = MediaType.get("application/json; charset=utf-8");
                           String json = "{\"grant_type\":\"authorization_code\""
                                   + ",\"code\":" + JSONObject.quote(code)
                                   + ",\"code_verifier\":" + JSONObject.quote(verifier)
                                   + ",\"redirect_uri\":" + JSONObject.quote(redirect) + "}";
                           Request req = new Request.Builder()
-                                  .url("https://www.dcard.tw/v2/oauth2/token")
+                                  .url(BASE + "v2/oauth2/token")
                                   .header("Authorization", BASIC)
                                   .header("User-Agent", UA)
                                   .header("Accept", "application/json")
-                                  .post(RequestBody.create(json, JSON))
+                                  .post(RequestBody.create(json, JSON_TYPE))
                                   .build();
                           try (Response resp = client.newCall(req).execute()) {
                               String body = resp.body() == null ? "" : resp.body().string();
-                              StringBuilder sb = new StringBuilder();
-                              sb.append("TOKEN [").append(resp.code())
-                                      .append("] proto=").append(resp.protocol());
                               if (resp.code() == 200) {
-                                  JSONObject o = new JSONObject(body);
-                                  String token = o.optString("access_token", "");
-                                  sb.append("\naccess_token_len=").append(token.length())
-                                          .append(" token_type=").append(o.optString("token_type", ""))
-                                          .append(" expires_in=").append(o.optString("expires_in", ""));
-                                  setStatus(sb.toString());
-                                  if (!token.isEmpty()) testComments(token);
+                                  saveTokens(new JSONObject(body));
+                                  ui.post(this::showMain);
                               } else {
-                                  sb.append("\n").append(cut(body, 600));
-                                  setStatus(sb.toString());
+                                  setLoginStatus("TOKEN [" + resp.code() + "]\n" + cut(body, 400));
                               }
                           }
                       } catch (Throwable t) {
-                          setStatus("[ERR] exchange: " + t);
+                          setLoginStatus("[ERR] exchange: " + t);
                       }
                   }).start();
               }
 
-              private void testComments(String token) {
+              private void saveTokens(JSONObject o) {
+                  String at = o.optString("access_token", "");
+                  String rt = o.optString("refresh_token", "");
+                  long exp = o.optLong("expires_in", 900);
+                  SharedPreferences.Editor e = prefs.edit();
+                  if (!at.isEmpty()) e.putString("access_token", at);
+                  if (!rt.isEmpty()) e.putString("refresh_token", rt);
+                  e.putLong("expires_at", System.currentTimeMillis() + exp * 1000L);
+                  e.apply();
+              }
+
+              // ---------------- token ----------------
+
+              private synchronized boolean ensureToken() {
+                  long exp = prefs.getLong("expires_at", 0);
+                  if (System.currentTimeMillis() < exp - 60000L
+                          && !prefs.getString("access_token", "").isEmpty()) {
+                      return true;
+                  }
+                  return doRefresh();
+              }
+
+              private boolean doRefresh() {
+                  String rt = prefs.getString("refresh_token", "");
+                  if (rt.isEmpty()) return false;
+                  try {
+                      String json = "{\"grant_type\":\"refresh_token\""
+                              + ",\"refresh_token\":" + JSONObject.quote(rt)
+                              + ",\"scope\":" + JSONObject.quote(SCOPES) + "}";
+                      Request req = new Request.Builder()
+                              .url(BASE + "v2/oauth2/token")
+                              .header("Authorization", BASIC)
+                              .header("User-Agent", UA)
+                              .header("Accept", "application/json")
+                              .post(RequestBody.create(json, JSON_TYPE))
+                              .build();
+                      try (Response resp = client.newCall(req).execute()) {
+                          String body = resp.body() == null ? "" : resp.body().string();
+                          if (resp.code() == 200) {
+                              saveTokens(new JSONObject(body));
+                              return true;
+                          }
+                      }
+                  } catch (Throwable ignored) {
+                  }
+                  return false;
+              }
+
+              private Response doGet(String path) throws Exception {
+                  Request req = new Request.Builder()
+                          .url(BASE + path)
+                          .header("User-Agent", UA)
+                          .header("Accept", "application/json")
+                          .header("Authorization", "Bearer " + prefs.getString("access_token", ""))
+                          .build();
+                  return client.newCall(req).execute();
+              }
+
+              private String apiGet(String path) throws Exception {
+                  if (!ensureToken()) throw new Exception("登录已失效");
+                  Response r = doGet(path);
+                  if (r.code() == 401) {
+                      r.close();
+                      if (doRefresh()) r = doGet(path);
+                  }
+                  int code = r.code();
+                  String body = r.body() == null ? "" : r.body().string();
+                  r.close();
+                  if (code == 200) return body;
+                  throw new Exception("HTTP " + code + ": " + cut(body, 200));
+              }
+
+              // ---------------- screens ----------------
+
+              private void showMain() {
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(makeHeader("Dcard Lite", false));
+
+                  LinearLayout row = new LinearLayout(this);
+                  row.setOrientation(LinearLayout.HORIZONTAL);
+                  row.setPadding(dp(8), dp(8), dp(8), dp(8));
+                  final EditText input = new EditText(this);
+                  input.setHint("forum alias");
+                  input.setText("funny");
+                  row.addView(input, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  Button go = new Button(this);
+                  go.setText("进入");
+                  go.setOnClickListener(v -> {
+                      String a = String.valueOf(input.getText()).trim();
+                      if (!a.isEmpty()) openForum(a, a);
+                  });
+                  row.addView(go);
+                  root.addView(row);
+
+                  ScrollView sv = new ScrollView(this);
+                  LinearLayout list = new LinearLayout(this);
+                  list.setOrientation(LinearLayout.VERTICAL);
+                  for (String[] f : FORUMS) {
+                      Button b = new Button(this);
+                      b.setText(f[1] + "  #" + f[0]);
+                      final String alias = f[0];
+                      final String name = f[1];
+                      b.setOnClickListener(v -> openForum(alias, name));
+                      list.addView(b);
+                  }
+                  sv.addView(list);
+                  root.addView(sv, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  Button logout = new Button(this);
+                  logout.setText("清除登录态");
+                  logout.setOnClickListener(v -> {
+                      prefs.edit().clear().apply();
+                      showLogin();
+                  });
+                  root.addView(logout);
+
+                  content.removeAllViews();
+                  content.addView(root);
+              }
+
+              private void openForum(String alias, String name) {
+                  currentAlias = alias;
+                  currentName = name;
+                  nav.push(this::showMain);
+                  showPosts(alias, name);
+              }
+
+              private void showPosts(final String alias, final String name) {
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(makeHeader(name + " #" + alias, true));
+                  final TextView loading = new TextView(this);
+                  loading.setText("加载中...");
+                  loading.setPadding(dp(12), dp(12), dp(12), dp(12));
+                  root.addView(loading);
+                  content.removeAllViews();
+                  content.addView(root);
+
                   new Thread(() -> {
                       try {
-                          Request req = new Request.Builder()
-                                  .url("https://www.dcard.tw/v2/posts/262646906/comments")
-                                  .header("User-Agent", UA)
-                                  .header("Accept", "application/json")
-                                  .header("Authorization", "Bearer " + token)
-                                  .build();
-                          try (Response resp = client.newCall(req).execute()) {
-                              String body = resp.body() == null ? "" : resp.body().string();
-                              appendStatus("\n\nCOMMENTS [" + resp.code() + "] proto="
-                                      + resp.protocol() + "\n" + cut(body, 400));
-                          }
+                          String body = apiGet("v2/forums/" + alias + "/posts?limit=20");
+                          JSONArray arr = new JSONArray(body);
+                          ui.post(() -> {
+                              root.removeView(loading);
+                              ScrollView sv = new ScrollView(this);
+                              LinearLayout list = new LinearLayout(this);
+                              list.setOrientation(LinearLayout.VERTICAL);
+                              for (int i = 0; i < arr.length(); i++) {
+                                  JSONObject p = arr.optJSONObject(i);
+                                  if (p == null) continue;
+                                  final long id = p.optLong("id", 0);
+                                  LinearLayout row = new LinearLayout(this);
+                                  row.setOrientation(LinearLayout.VERTICAL);
+                                  row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                                  TextView t = new TextView(this);
+                                  t.setText(p.optString("title", ""));
+                                  t.setTextSize(16);
+                                  row.addView(t);
+                                  String excerpt = p.optString("excerpt", "");
+                                  if (!excerpt.isEmpty()) {
+                                      TextView e = new TextView(this);
+                                      e.setText(excerpt);
+                                      e.setTextSize(13);
+                                      e.setMaxLines(2);
+                                      row.addView(e);
+                                  }
+                                  TextView m = new TextView(this);
+                                  m.setText("♥ " + p.optInt("likeCount", 0)
+                                          + "  💬 " + p.optInt("commentCount", 0)
+                                          + "  " + fmtTime(p.optString("createdAt", "")));
+                                  m.setTextSize(11);
+                                  row.addView(m);
+                                  row.setOnClickListener(v -> openPost(id));
+                                  list.addView(row);
+                                  View d = new View(this);
+                                  d.setBackgroundColor(0xFFEEEEEE);
+                                  list.addView(d, new LinearLayout.LayoutParams(
+                                          ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+                              }
+                              sv.addView(list);
+                              root.addView(sv, new LinearLayout.LayoutParams(
+                                      ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                          });
                       } catch (Throwable t) {
-                          appendStatus("\n[ERR] comments: " + t);
+                          ui.post(() -> loading.setText("加载失败: " + t));
                       }
                   }).start();
               }
 
-              private void setStatus(String s) {
-                  ui.post(() -> status.setText(s));
+              private void openPost(final long id) {
+                  final String alias = currentAlias;
+                  final String name = currentName;
+                  nav.push(() -> showPosts(alias, name));
+                  showDetail(id);
               }
 
-              private void appendStatus(String s) {
-                  ui.post(() -> status.setText(status.getText() + s));
+              private void showDetail(final long id) {
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(makeHeader("文章", true));
+                  final TextView loading = new TextView(this);
+                  loading.setText("加载中...");
+                  loading.setPadding(dp(12), dp(12), dp(12), dp(12));
+                  root.addView(loading);
+                  content.removeAllViews();
+                  content.addView(root);
+
+                  new Thread(() -> {
+                      try {
+                          JSONObject p = new JSONObject(apiGet("v2/posts/" + id));
+                          JSONArray comments = new JSONArray(apiGet("v2/posts/" + id + "/comments"));
+                          ui.post(() -> {
+                              root.removeView(loading);
+                              ScrollView sv = new ScrollView(this);
+                              LinearLayout box = new LinearLayout(this);
+                              box.setOrientation(LinearLayout.VERTICAL);
+                              box.setPadding(dp(12), dp(12), dp(12), dp(12));
+
+                              TextView title = new TextView(this);
+                              title.setText(p.optString("title", ""));
+                              title.setTextSize(20);
+                              box.addView(title);
+
+                              TextView meta = new TextView(this);
+                              meta.setText(p.optString("forumName", "") + " · "
+                                      + fmtTime(p.optString("createdAt", ""))
+                                      + " · ♥ " + p.optInt("likeCount", 0)
+                                      + " · 💬 " + p.optInt("commentCount", 0));
+                              meta.setTextSize(12);
+                              box.addView(meta);
+
+                              TextView body = new TextView(this);
+                              body.setText(p.optString("content", "（无正文）"));
+                              body.setTextSize(15);
+                              body.setPadding(0, dp(12), 0, dp(12));
+                              box.addView(body);
+
+                              TextView ch = new TextView(this);
+                              ch.setText("留言 (" + comments.length() + ")");
+                              ch.setTextSize(16);
+                              ch.setPadding(0, dp(8), 0, dp(4));
+                              box.addView(ch);
+
+                              for (int i = 0; i < comments.length(); i++) {
+                                  JSONObject c = comments.optJSONObject(i);
+                                  if (c == null) continue;
+                                  TextView ct = new TextView(this);
+                                  ct.setText("B" + c.optInt("floor", 0)
+                                          + "  ♥ " + c.optInt("likeCount", 0)
+                                          + "\n" + c.optString("content", ""));
+                                  ct.setTextSize(14);
+                                  ct.setPadding(0, dp(8), 0, dp(8));
+                                  box.addView(ct);
+                              }
+                              sv.addView(box);
+                              root.addView(sv, new LinearLayout.LayoutParams(
+                                      ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                          });
+                      } catch (Throwable t) {
+                          ui.post(() -> loading.setText("加载失败: " + t));
+                      }
+                  }).start();
+              }
+
+              private LinearLayout makeHeader(String title, boolean showBack) {
+                  LinearLayout h = new LinearLayout(this);
+                  h.setOrientation(LinearLayout.HORIZONTAL);
+                  h.setBackgroundColor(0xFF202020);
+                  h.setPadding(dp(8), dp(8), dp(8), dp(8));
+                  if (showBack) {
+                      Button b = new Button(this);
+                      b.setText("◀");
+                      b.setOnClickListener(v -> goBack());
+                      h.addView(b);
+                  }
+                  TextView t = new TextView(this);
+                  t.setText(title);
+                  t.setTextColor(0xFFFFFFFF);
+                  t.setTextSize(18);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                          0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  lp.gravity = Gravity.CENTER_VERTICAL;
+                  h.addView(t, lp);
+                  return h;
+              }
+
+              private int dp(int v) {
+                  return Math.round(v * getResources().getDisplayMetrics().density);
               }
 
               private static String cut(String s, int n) {
@@ -404,12 +699,23 @@ jobs:
                       return s;
                   }
               }
+
+              private static String fmtTime(String iso) {
+                  try {
+                      Instant inst = Instant.parse(iso);
+                      DateTimeFormatter f = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+                              .withZone(ZoneId.systemDefault());
+                      return f.format(inst);
+                  } catch (Throwable t) {
+                      return iso;
+                  }
+              }
           }
           J_EOF
 
       - name: Install Gradle 9.5.0
         shell: bash
-        working-directory: ${{ runner.temp }}/dcard-probe
+        working-directory: ${{ runner.temp }}/dcard-lite
         run: |
           set -euo pipefail
           url='https://services.gradle.org/distributions/gradle-9.5.0-bin.zip'
@@ -428,7 +734,7 @@ jobs:
 
       - name: Build signed release
         shell: bash
-        working-directory: ${{ runner.temp }}/dcard-probe
+        working-directory: ${{ runner.temp }}/dcard-lite
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -437,9 +743,9 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          sigdir=$(mktemp -d "$RUNNER_TEMP/dcard-probe-signing.XXXXXX")
+          sigdir=$(mktemp -d "$RUNNER_TEMP/dcard-lite-signing.XXXXXX")
           trap 'rm -rf "$sigdir"' EXIT
-          export KEYSTORE_FILE="$sigdir/dcardprobe.jks"
+          export KEYSTORE_FILE="$sigdir/dcardlite.jks"
           if [ -n "${KEYSTORE_B64:-}" ]; then
             : "${KEYSTORE_PASSWORD:?KEYSTORE_B64 is set but KEYSTORE_PASSWORD is empty}"
             : "${KEY_ALIAS:?KEYSTORE_B64 is set but KEY_ALIAS is empty}"
@@ -448,14 +754,14 @@ jobs:
             test -s "$KEYSTORE_FILE"
             echo "keystore: decoded from KEYSTORE_B64"
           else
-            KEYSTORE_PASSWORD="dcardprobe-ephemeral"
-            KEY_ALIAS="dcardprobe"
+            KEYSTORE_PASSWORD="dcardlite-ephemeral"
+            KEY_ALIAS="dcardlite"
             KEY_PASSWORD="$KEYSTORE_PASSWORD"
             export KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD
             keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
               -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
               -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" \
-              -dname "CN=DcardProbe Ephemeral,OU=Dev,O=Local,L=City,ST=State,C=CN"
+              -dname "CN=DcardLite Ephemeral,OU=Dev,O=Local,L=City,ST=State,C=CN"
             test -s "$KEYSTORE_FILE"
             echo "::warning::KEYSTORE_B64 is not configured; signed with an EPHEMERAL key."
             echo "::warning::This APK cannot upgrade an existing install: uninstall first."
@@ -465,7 +771,7 @@ jobs:
 
       - name: Verify and upload
         shell: bash
-        working-directory: ${{ runner.temp }}/dcard-probe
+        working-directory: ${{ runner.temp }}/dcard-lite
         run: |
           set -euo pipefail
           apk=app/build/outputs/apk/release/app-release.apk
@@ -477,6 +783,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: DcardProbe-v${{ github.run_number }}
-          path: ${{ runner.temp }}/dcard-probe/app/build/outputs/apk/release/app-release.apk
+          name: DcardLite-v${{ github.run_number }}
+          path: ${{ runner.temp }}/dcard-lite/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
