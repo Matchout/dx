@@ -849,7 +849,7 @@ jobs:
                                   if (p == null) continue;
                                   long id = p.optLong("id", 0);
                                   if (id > 0) lastId[0] = id;
-                                  int idx = Math.max(0, list.size() - 1);
+                                  int idx = Math.max(0, list.getChildCount() - 1);
                                   list.addView(postRow(p, id), idx);
                               }
                               if (arr.length() < 20) {
@@ -878,6 +878,10 @@ jobs:
                   card.setOrientation(LinearLayout.VERTICAL);
                   card.setBackground(rounded(SURFACE, 14));
                   card.setPadding(dp(16), dp(14), dp(16), dp(12));
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  lp.setMargins(dp(12), dp(6), dp(12), dp(6));
+                  card.setLayoutParams(lp);
 
                   TextView t = new TextView(this);
                   t.setText(p.optString("title", ""));
