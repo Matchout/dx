@@ -15,6 +15,7 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
     private final String alias;
     private final AuthorPosts author;
     private String query, cursor = "", status = "加载更多";
+    private ForumPosts forum;
     private boolean popular, busy, done, failed;
     private int generation;
     private RequestScope pending;
@@ -38,6 +39,7 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         view.setItemAnimator(null);
         actions = new ScrollActions(root, view, author != null ? "刷新作者帖子" : alias == null ? "刷新搜索结果" : "刷新看板");
         actions.onRefresh(() -> load(true));
+        if (alias != null) actions.enablePullRefresh(view);
         view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View v) {}
             @Override public void onViewDetachedFromWindow(View v) {
@@ -63,10 +65,15 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         query = q;
         cursor = "";
         popular = hot;
+        forum = newForum();
         busy = done = failed = false;
         status = "加载更多";
         notifyDataSetChanged();
         load();
+    }
+
+    private ForumPosts newForum() {
+        return alias == null ? null : new ForumPosts(MainActivity.enc(alias), popular);
     }
 
     private void load() { load(false); }
@@ -77,6 +84,10 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
             generation++;
             if (pending != null) pending.cancel();
         }
+        if (refresh && posts.isEmpty()) {
+            forum = newForum();
+            done = false;
+        }
         final String oldStatus = status;
         if (refresh || posts.isEmpty()) actions.loading(true);
         busy = true;
@@ -86,35 +97,41 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         final int ticket = generation;
         RequestScope scope = pending = new RequestScope();
         final String previous = refresh ? "" : cursor;
-        final String path = author != null ? author.path(previous) : alias == null
-                ? "v2/search/all?country=TW&field=all&highlight=true&nsfw=true&platform=android&sort=relevance&since=0&query="
-                    + MainActivity.enc(query) + (previous.isEmpty() ? "" : "&nextKey=" + MainActivity.enc(previous))
-                : "v2/forums/" + MainActivity.enc(alias) + "/posts?limit=20&popular=" + popular
-                    + (previous.isEmpty() ? "" : "&before=" + previous);
+        request(refresh, oldStatus, ticket, scope, previous, refresh && !posts.isEmpty() ? newForum() : forum);
+    }
+
+    private void request(boolean refresh, String oldStatus, int ticket, RequestScope scope,
+                         String previous, ForumPosts board) {
+        final boolean index = board != null && board.indexing();
+        final String path = board != null ? board.path() : author != null ? author.path(previous)
+                : "v2/search/all?country=TW&field=all&highlight=true&nsfw=true&platform=android&sort=relevance&since=0&query="
+                    + MainActivity.enc(query) + (previous.isEmpty() ? "" : "&nextKey=" + MainActivity.enc(previous));
         host.io.execute(() -> {
             try {
-                String json = session.get(path, scope);
-                FeedPage result;
-                if (author == null) result = parseFeed(json);
-                else {
-                    result = AuthorPosts.parse(json);
-                    for (int i = 0; i < result.posts.size(); i++)
-                        result.posts.set(i, compact(result.posts.get(i)));
-                }
+                FeedPage result = fetch(path, scope, board != null, index);
                 host.runOnUiThread(() -> {
                     if (generation != ticket || host.isDestroyed()) return;
+                    if (board != null && board.accept(result)) {
+                        request(refresh, oldStatus, ticket, scope, previous, board);
+                        return;
+                    }
+                    forum = board;
                     pending = null;
                     busy = false;
                     actions.loading(false);
                     if (author != null) author.accept(result, previous);
                     ArrayList<JSONObject> page = result.posts;
-                    String next = result.next;
                     if (refresh) posts.clear();
                     int start = posts.size();
                     posts.addAll(page);
-                    cursor = next;
-                    done = cursor.isEmpty() || cursor.equals(previous);
-                    status = done ? (posts.isEmpty() ? (author == null ? "没有结果" : "暂无公开帖子，点此重试") : "没有更多了") : "加载更多";
+                    cursor = board == null ? result.next : "";
+                    done = board != null ? board.done() : cursor.isEmpty() || cursor.equals(previous);
+                    status = "加载更多";
+                    if (done) {
+                        if (!posts.isEmpty() || index) status = "没有更多了";
+                        else if (board != null) status = "暂无帖子";
+                        else status = author == null ? "没有结果" : "暂无公开帖子，点此重试";
+                    }
                     publishPage(view, start, page.size());
                 });
             } catch (Exception e) {
@@ -144,25 +161,26 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         return small;
     }
 
-    private FeedPage parseFeed(String json) throws JSONException {
-        ArrayList<JSONObject> page = new ArrayList<>();
-        JSONObject result = alias == null ? new JSONObject(json) : null;
-        JSONArray array = result == null ? new JSONArray(json) : result.optJSONArray("items");
-        if (array == null) throw new IllegalArgumentException();
-        for (int i=0; i<array.length(); i++) {
-            JSONObject p = array.optJSONObject(i);
-            if (result != null && p != null) {
-                JSONObject hit = p.optJSONObject("searchPost");
-                p = hit == null ? null : hit.optJSONObject("post");
+    private FeedPage fetch(String path, RequestScope scope, boolean board, boolean index) throws Exception {
+        FeedPage page;
+        if (index) return ForumPosts.lookup(() -> session.get(path, scope));
+        String json = session.get(path, scope);
+        if (board) page = ForumPosts.parse(json);
+        else if (author != null) page = AuthorPosts.parse(json);
+        else {
+            JSONObject result = new JSONObject(json);
+            JSONArray array = result.getJSONArray("items");
+            page = new FeedPage(result.isNull("nextKey") ? "" : result.optString("nextKey"));
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject item = array.optJSONObject(i);
+                JSONObject hit = item == null ? null : item.optJSONObject("searchPost");
+                JSONObject post = hit == null ? null : hit.optJSONObject("post");
+                if (post != null && post.optLong("id") > 0) page.posts.add(post);
             }
-            if (p == null || p.optLong("id") <= 0) continue;
-            page.add(compact(p));
         }
-        String next = result != null ? (result.isNull("nextKey") ? "" : result.optString("nextKey"))
-                : array.length()<20 || page.isEmpty() ? "" : page.get(page.size()-1).getString("id");
-        FeedPage parsed = new FeedPage(next);
-        parsed.posts.addAll(page);
-        return parsed;
+        for (int i = 0; i < page.posts.size(); i++)
+            page.posts.set(i, compact(page.posts.get(i)));
+        return page;
     }
 
     // The only row before the first response is the footer. Retaining that

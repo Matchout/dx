@@ -5,6 +5,7 @@ import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.animation.LinearInterpolator;
 import android.widget.FrameLayout;
@@ -63,6 +64,35 @@ final class ScrollActions extends FrameLayout {
     }
 
     void onRefresh(Runnable action) { reload=action; }
+
+    void enablePullRefresh(RecyclerView list) {
+        final int distance = dp(88);
+        list.addOnItemTouchListener(new RecyclerView.SimpleOnItemTouchListener() {
+            private float x, y;
+            private boolean tracking;
+
+            @Override public boolean onInterceptTouchEvent(RecyclerView view, MotionEvent event) {
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    tracking = !busy && !view.canScrollVertically(-1);
+                    x = event.getX();
+                    y = event.getY();
+                } else if (tracking) {
+                    float dy = event.getY() - y;
+                    if (busy || action == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1
+                            || view.canScrollVertically(-1) || dy < -dp(8)) {
+                        tracking = false;
+                    } else if (action == MotionEvent.ACTION_UP) {
+                        tracking = false;
+                        if (dy >= distance && dy > Math.abs(event.getX() - x)) refresh.performClick();
+                    }
+                    if (!busy) refresh.setRotation(tracking ?
+                            270f * Math.max(0f, Math.min(1f, dy / distance)) : 0f);
+                }
+                return false;
+            }
+        });
+    }
 
     void loading(boolean value) {
         if (busy==value) return;

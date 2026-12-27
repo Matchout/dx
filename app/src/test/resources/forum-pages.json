@@ -1,0 +1,12 @@
+{
+  "hot": [{"id": 95}, {"id": 88}, {"id": 80}],
+  "empty": [],
+  "index": {"id": 5000000000},
+  "invalid": {"id": -1},
+  "latest": [{"id": 99}, {"id": 95}, {"id": 99}, {"id": 80}],
+  "older": [{"id": 75}, {"id": 64}],
+  "same": [{"id": 64}],
+  "cycle": [{"id": 80}],
+  "overlap": [{"id": 95}],
+  "moreOverlap": [{"id": 88}]
+}
