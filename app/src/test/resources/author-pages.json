@@ -24,5 +24,15 @@
   "missingKey":{"widgets":[{"post":{"id":34,"createdAt":"now"}}]},
   "empty":{"widgets":[],"nextKey":"ignored"},
   "missing":{},
-  "wrong":{"widgets":"invalid","nextKey":false}
+  "wrong":{"widgets":"invalid","nextKey":false},
+  "emptyNext":{"widgets":[],"nextKey":"afterEmpty"},
+  "afterEmpty":{"widgets":[{"post":{"id":40,"title":"空页之后"}}],"nextKey":""},
+  "nested":{"widgets":[{"type":"ad","data":{"id":99,"title":"广告"}},{"data":{"posts":[{"id":41,"title":"嵌套"}]}},{"payload":{"post":{"id":42,"title":"再嵌一层"}}},{"type":"post","data":{"id":43,"title":"带类型"}},{"post":{"id":44,"title":"普通"}}],"nextKey":""},
+  "e1":{"widgets":[],"nextKey":"e2"},
+  "e2":{"widgets":[],"nextKey":"e3"},
+  "e3":{"widgets":[],"nextKey":"e4"},
+  "e4":{"widgets":[],"nextKey":"e5"},
+  "e5":{"widgets":[],"nextKey":"e6"},
+  "e6":{"widgets":[],"nextKey":"e7"},
+  "e7":{"widgets":[{"post":{"id":45,"title":"不该到达"}}],"nextKey":""}
 }

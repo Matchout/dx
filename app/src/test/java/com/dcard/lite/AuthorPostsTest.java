@@ -29,10 +29,10 @@ public class AuthorPostsTest {
     }
 
     @Test public void cursorAndUidAreEncodedOnce() {
-        assertEquals("v2/personae/u%2Fa%20%2B/posts?nsfw=true", feed.path(""));
-        assertEquals("v2/personae/u%2Fa%20%2B/posts?nsfw=true&pageKey=a%2B%2F%3D%20%26%3F",
+        assertEquals("v2/personae/u%2Fa%20%2B/posts?nsfw=true&lang=zh-TW", feed.path(""));
+        assertEquals("v2/personae/u%2Fa%20%2B/posts?nsfw=true&lang=zh-TW&pageKey=a%2B%2F%3D%20%26%3F",
                 feed.path("a+/= &?"));
-        assertEquals("v2/personae/u/posts?nsfw=false", new AuthorPosts("u", false).path(""));
+        assertEquals("v2/personae/u/posts?nsfw=false&lang=zh-TW", new AuthorPosts("u", false).path(""));
     }
 
     @Test public void orderedPinnedAndMixedWidgets() throws Exception {
@@ -57,9 +57,43 @@ public class AuthorPostsTest {
         assertEquals("",commit("echo","").next);
     }
 
-    @Test public void missingKeysAndEmptyWidgetsStop() throws Exception {
-        for (String key : new String[]{"missingKey","emptyKey","nullKey","empty","missing","wrong"})
+    @Test public void missingKeysAndInvalidWidgetsStop() throws Exception {
+        for (String key : new String[]{"missingKey","emptyKey","nullKey","missing","wrong"})
             assertEquals(key,"",commit(key,"").next);
+    }
+
+    @Test public void emptyPageWithNextKeyContinues() throws Exception {
+        AuthorPosts fresh = new AuthorPosts("u", true);
+        FeedPage empty = AuthorPosts.parse(fixture.getJSONObject("emptyNext").toString());
+        assertTrue(fresh.accept(empty, ""));
+        assertEquals("afterEmpty", empty.next);
+        FeedPage next = AuthorPosts.parse(fixture.getJSONObject("afterEmpty").toString());
+        assertFalse(fresh.accept(next, "afterEmpty"));
+        ids(next, 40);
+        assertEquals("", next.next);
+    }
+
+    @Test public void emptyPagesAreBounded() throws Exception {
+        AuthorPosts fresh = new AuthorPosts("u", true);
+        String cursor = "";
+        for (int i = 1; i <= 5; i++) {
+            FeedPage page = AuthorPosts.parse(fixture.getJSONObject("e" + i).toString());
+            boolean more = fresh.accept(page, cursor);
+            if (i < 5) {
+                assertTrue("page e" + i, more);
+                assertEquals("e" + (i + 1), page.next);
+                cursor = page.next;
+            } else {
+                assertFalse("page e" + i, more);
+                assertEquals("", page.next);
+            }
+        }
+    }
+
+    @Test public void nestedWidgetShapes() throws Exception {
+        FeedPage page = AuthorPosts.parse(fixture.getJSONObject("nested").toString());
+        ids(page, 41, 42, 43, 44);
+        assertEquals("", page.next);
     }
 
     @Test public void uncommittedResponseDoesNotAdvanceAndRefreshResets() throws Exception {

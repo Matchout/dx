@@ -13,10 +13,11 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
     private final RecyclerView view;
     private final ScrollActions actions;
     private final String alias;
-    private final AuthorPosts author;
+    private AuthorPosts author;
     private String query, cursor = "", status = "加载更多";
     private ForumPosts forum;
     private boolean popular, busy, done, failed;
+    private String diagnostic;
     private int generation;
     private RequestScope pending;
     private final Consumer<Long> open;
@@ -66,6 +67,7 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         cursor = "";
         popular = hot;
         forum = newForum();
+        diagnostic = null;
         busy = done = failed = false;
         status = "加载更多";
         notifyDataSetChanged();
@@ -97,29 +99,38 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         final int ticket = generation;
         RequestScope scope = pending = new RequestScope();
         final String previous = refresh ? "" : cursor;
-        request(refresh, oldStatus, ticket, scope, previous, refresh && !posts.isEmpty() ? newForum() : forum);
+        request(refresh, oldStatus, ticket, scope, previous, refresh && !posts.isEmpty() ? newForum() : forum,
+                refresh && author != null ? author.fresh() : author);
     }
 
     private void request(boolean refresh, String oldStatus, int ticket, RequestScope scope,
-                         String previous, ForumPosts board) {
+                         String previous, ForumPosts board, AuthorPosts wall) {
         final boolean index = board != null && board.indexing();
-        final String path = board != null ? board.path() : author != null ? author.path(previous)
+        final String path = board != null ? board.path() : wall != null ? wall.path(previous)
                 : "v2/search/all?country=TW&field=all&highlight=true&nsfw=true&platform=android&sort=relevance&since=0&query="
                     + MainActivity.enc(query) + (previous.isEmpty() ? "" : "&nextKey=" + MainActivity.enc(previous));
         host.io.execute(() -> {
+            FeedDiagnostic trace = board != null || wall != null
+                    ? new FeedDiagnostic(board == null ? null : path) : null;
             try {
-                FeedPage result = fetch(path, scope, board != null, index);
+                FeedPage result = fetch(path, scope, board != null, index, trace);
                 host.runOnUiThread(() -> {
                     if (generation != ticket || host.isDestroyed()) return;
+                    if (trace != null) diagnostic = trace.result(null);
                     if (board != null && board.accept(result)) {
-                        request(refresh, oldStatus, ticket, scope, previous, board);
+                        request(refresh, oldStatus, ticket, scope, previous, board, wall);
                         return;
                     }
+                    if (wall != null && wall.accept(result, previous)) {
+                        if (!refresh) cursor = result.next;
+                        request(refresh, oldStatus, ticket, scope, result.next, board, wall);
+                        return;
+                    }
+                    author = wall;
                     forum = board;
                     pending = null;
                     busy = false;
                     actions.loading(false);
-                    if (author != null) author.accept(result, previous);
                     ArrayList<JSONObject> page = result.posts;
                     if (refresh) posts.clear();
                     int start = posts.size();
@@ -128,8 +139,8 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
                     done = board != null ? board.done() : cursor.isEmpty() || cursor.equals(previous);
                     status = "加载更多";
                     if (done) {
-                        if (!posts.isEmpty() || index) status = "没有更多了";
-                        else if (board != null) status = "暂无帖子";
+                        if (!posts.isEmpty()) status = "没有更多了";
+                        else if (board != null) status = "暂无帖子（长按复制诊断）";
                         else status = author == null ? "没有结果" : "暂无公开帖子，点此重试";
                     }
                     publishPage(view, start, page.size());
@@ -137,6 +148,7 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
             } catch (Exception e) {
                 host.runOnUiThread(() -> {
                     if (generation != ticket || host.isDestroyed()) return;
+                    if (trace != null) diagnostic = trace.result(e);
                     pending = null;
                     busy = false;
                     actions.loading(false);
@@ -161,12 +173,19 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
         return small;
     }
 
-    private FeedPage fetch(String path, RequestScope scope, boolean board, boolean index) throws Exception {
+    private FeedPage fetch(String path, RequestScope scope, boolean board, boolean index,
+                           FeedDiagnostic trace) throws Exception {
         FeedPage page;
-        if (index) return ForumPosts.lookup(() -> session.get(path, scope));
-        String json = session.get(path, scope);
+        if (index) return ForumPosts.lookup(() -> {
+            try { return session.get(path, scope, trace); }
+            catch (Exception e) {
+                trace.failure(e);
+                throw e;
+            }
+        });
+        String json = session.get(path, scope, trace);
         if (board) page = ForumPosts.parse(json);
-        else if (author != null) page = AuthorPosts.parse(json);
+        else if (trace != null) page = AuthorPosts.parse(json);
         else {
             JSONObject result = new JSONObject(json);
             JSONArray array = result.getJSONArray("items");
@@ -222,6 +241,11 @@ final class Feed extends RecyclerView.Adapter<Feed.Row> {
             r.title.setText(status);
             r.itemView.setOnClickListener(v -> {
                 if (!busy) load(author != null && done && posts.isEmpty());
+            });
+            if (author != null || alias != null) r.itemView.setOnLongClickListener(v -> {
+                String detail = diagnostic;
+                host.showCopyDialog(detail == null || detail.isEmpty() ? status : detail);
+                return true;
             });
             if (r.itemView.isAttachedToWindow()) scheduleNext(r);
             return;

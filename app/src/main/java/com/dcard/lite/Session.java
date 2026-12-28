@@ -100,6 +100,10 @@ final class Session {
     }
 
     String get(String path, RequestScope scope) throws Exception {
+        return get(path, scope, null);
+    }
+
+    String get(String path, RequestScope scope, FeedDiagnostic diagnostic) throws Exception {
         JSONObject rejected = null;
         for (int attempt=0; attempt<2; attempt++) {
             JSONObject t = tokens(rejected);
@@ -107,7 +111,17 @@ final class Session {
                     .header("Accept","application/json")
                     .header("Authorization","Bearer " + t.getString("access_token")).build();
             try (Response r = scope.track(client.newCall(req)).execute()) {
-                if (r.code() == 200) return r.body().string();
+                if (r.code() == 200) {
+                    String body = r.body().string();
+                    if (diagnostic != null) diagnostic.response(r.code(), body);
+                    return body;
+                }
+                if (diagnostic != null && (r.code() != 401 || attempt == 1)) {
+                    String body = "";
+                    try { body = r.peekBody(16000L).string(); }
+                    catch (IOException ignored) { }
+                    diagnostic.response(r.code(), body);
+                }
                 if (r.code() != 401) throw new IOException("HTTP " + r.code());
                 rejected = t;
             }

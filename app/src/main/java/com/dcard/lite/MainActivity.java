@@ -91,7 +91,7 @@ public class MainActivity extends Activity {
     private static final String[][] FORUMS = {
             {"funny", "有趣"}, {"talk", "閒聊"}, {"sex", "西斯"}, {"marvel", "靈異"},
             {"food", "美食"}, {"travel", "旅遊"}, {"music", "音樂"}, {"movie", "電影"},
-            {"game", "遊戲"}, {"sport", "運動"}, {"stock", "股票"}, {"work", "工作"},
+            {"game", "遊戲"}, {"sport", "運動"}, {"stock", "股票"}, {"job", "工作"},
             {"relationship", "感情"}, {"makeup", "美妝"}, {"hairdressing", "髮型"},
             {"studyabroad", "留學"}, {"pet", "寵物"}, {"girl", "女孩"}, {"boy", "男孩"}
     };
